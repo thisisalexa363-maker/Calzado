@@ -35,6 +35,7 @@ import {
   importGuias,
   importGuiaItems,
   listAllActivityLogs,
+  loadIncidentContext,
   loadAverageReferences,
   listAmonestaciones,
   listAttendances,
@@ -5836,13 +5837,14 @@ function WarningsPanel() {
 function DocumentsPanel() {
   const { data, loading, error, reload } = useAsyncData(
     async () => {
-      const [users, attendances, logs, tasks, warnings, courses] = await Promise.all([
+      const [users, attendances, logs, tasks, warnings, courses, incidentContext] = await Promise.all([
         selectUsers(),
         listAttendances(),
         listAllActivityLogs(),
         listTasks(),
         listAmonestaciones(),
-        listTrainingCourses()
+        listTrainingCourses(),
+        loadIncidentContext()
       ]);
       const trainingStatuses = await Promise.all(
         courses.map(async (course) => {
@@ -5854,7 +5856,7 @@ function DocumentsPanel() {
           }
         })
       );
-      return { users, attendances, logs, tasks, warnings, trainingStatuses };
+      return { users, attendances, logs, tasks, warnings, trainingStatuses, incidents: incidentContext.incidents };
     },
     [],
     null
@@ -5951,7 +5953,27 @@ function DocumentsExporter({ data, exporting, onExportAll }) {
     }))
   ));
 
+  const incidentColumns = ["Fecha", "Categoria", "Trabajador", "Area", "Turno", "Tarea", "Tienda", "Numero de guia", "Numero de lote", "Tipo de error", "Observacion"];
+  const incidentRows = (data.incidents || []).map((incident) => {
+    const shift = String(incident.turno || "").trim().toLowerCase();
+    const isIncident = ["incidencia", "error"].includes(shift);
+    return {
+      Fecha: incident.fecha_error,
+      Categoria: isIncident ? "Incidencia" : "Error",
+      Trabajador: incident.usuario_nombre || "",
+      Area: incident.area_nombre || "",
+      Turno: isIncident ? "" : shift === "turno extra" ? "Turno extra" : shift === "turno regular" ? "Turno regular" : incident.turno || "",
+      Tarea: incident.tarea_nombre || "",
+      Tienda: incident.tienda_nombre || "",
+      "Numero de guia": incident.numero_guia || "",
+      "Numero de lote": incident.numero_lote || "",
+      "Tipo de error": incident.tipo_error || "",
+      Observacion: incident.observacion || ""
+    };
+  });
+
   const datasets = [
+    { key: "errores_incidencias", label: "Errores e incidencias", sheetName: "Errores e incidencias", Icon: AlertTriangle, description: `${incidentRows.length} registros`, filename: "errores_incidencias.xlsx", columns: incidentColumns, rows: incidentRows },
     { key: "usuarios", label: "Usuarios", sheetName: "Usuarios", Icon: UsersRound, description: `${userRows.length} trabajador(es) registrados`, filename: "usuarios.xlsx", columns: userColumns, rows: userRows },
     { key: "asistencias", label: "Asistencias", sheetName: "Asistencias", Icon: CalendarCheck2, description: `${attendanceRows.length} registro(s) de asistencia`, filename: "asistencias.xlsx", columns: attendanceColumns, rows: attendanceRows },
     { key: "actividades", label: "Actividades y puntos", sheetName: "Actividades y puntos", Icon: ClipboardCheck, description: `${activityRows.length} registro(s) de actividad`, filename: "actividades.xlsx", columns: activityColumns, rows: activityRows },
@@ -5967,7 +5989,7 @@ function DocumentsExporter({ data, exporting, onExportAll }) {
         <div className="documents-hero-copy">
           <span className="documents-hero-eyebrow">Exportacion completa</span>
           <h3>Exporta toda la informacion en Excel</h3>
-          <p>{totalRows} registros listos en un solo archivo con {datasets.length} hojas: usuarios, asistencias, actividades, amonestaciones y capacitaciones.</p>
+          <p>{totalRows} registros listos en un solo archivo con {datasets.length} hojas: errores e incidencias, usuarios, asistencias, actividades, amonestaciones y capacitaciones.</p>
         </div>
         <Button icon={FileSpreadsheet} loading={exporting} onClick={() => onExportAll(datasets)}>
           Exportar todo en Excel
