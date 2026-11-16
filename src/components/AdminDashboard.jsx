@@ -2729,7 +2729,7 @@ function AttendancePanel() {
   const [historyUserId, setHistoryUserId] = useState("todos");
   const [historyMonth, setHistoryMonth] = useState(() => todayLimaISO().slice(0, 7));
   const [historyDay, setHistoryDay] = useState("todos");
-  const [historyWorkerStatus, setHistoryWorkerStatus] = useState("activos");
+  const [historyWorkerStatus, setHistoryWorkerStatus] = useState("todos");
   const [historyDateOrder, setHistoryDateOrder] = useState("desc");
   const [attendanceValues, setAttendanceValues] = useState({});
   const [attendanceObservations, setAttendanceObservations] = useState({});
@@ -2938,8 +2938,8 @@ function AttendancePanel() {
   }));
 
   function exportAttendance() {
-    const columns = ["Fecha", "Trabajador", "Email", "Estado", "Sigla", "Observación"];
-    downloadExcelTable("historial_asistencia.xls", columns, attendanceRows);
+    const columns = ["Fecha", "Trabajador", "Email", "Estado", "Sigla", "Comentarios"];
+    downloadExcelTable("historial_asistencia.xls", columns, attendanceRows.map((row) => ({ ...row, Comentarios: row["Observación"] })), "Asistencias", ["Fecha"]);
   }
 
   function changeHistoryWorkerStatus(value) {
@@ -4469,7 +4469,37 @@ async function downloadExcelWorkbook(filename, datasets) {
     });
     const columns = dataset.columns || [];
     const rows = dataset.rows || [];
-    const tableRows = rows.map((row) => columns.map((column) => excelCellValue(row[column])));
+    const dateColumns = new Set([
+      ...(dataset.dateColumns || []),
+      ...columns.filter((column) => /fecha|marcado en|retirado en/i.test(column))
+    ]);
+    const dateTimeColumns = new Set();
+    const tableRows = rows.map((row) => columns.map((column) => {
+      const value = row[column];
+      if (dateColumns.has(column) && value) {
+        if (value instanceof Date) return value;
+        const text = String(value).trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return new Date(`${text}T00:00:00.000Z`);
+        const local = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(a\.?\s*m\.?|p\.?\s*m\.?)?)?$/i.exec(text);
+        if (local) {
+          const [, day, month, year, hour, minute, second, period] = local;
+          let hours = Number(hour || 0);
+          if (period) hours = hours % 12 + (/^p/i.test(period) ? 12 : 0);
+          if (hour !== undefined) dateTimeColumns.add(column);
+          return new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), hours, Number(minute || 0), Number(second || 0)));
+        }
+        if (/^\d{4}-\d{2}-\d{2}[T ]/.test(text)) {
+          const instant = new Date(text.replace(" ", "T"));
+          if (!Number.isNaN(instant.getTime())) {
+            const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "America/Lima", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(instant);
+            const fields = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+            dateTimeColumns.add(column);
+            return new Date(Date.UTC(Number(fields.year), Number(fields.month) - 1, Number(fields.day), Number(fields.hour), Number(fields.minute), Number(fields.second)));
+          }
+        }
+      }
+      return excelCellValue(value);
+    }));
 
     sheet.addTable({
       name: excelTableName(dataset.key || dataset.label, datasetIndex),
@@ -4499,6 +4529,7 @@ async function downloadExcelWorkbook(filename, datasets) {
       const longest = rows.reduce((max, row) => Math.max(max, String(row[column] ?? "").length), String(column).length);
       const worksheetColumn = sheet.getColumn(columnIndex + 1);
       worksheetColumn.width = Math.min(42, Math.max(12, longest + 2));
+      if (dateColumns.has(column)) worksheetColumn.numFmt = dateTimeColumns.has(column) ? "dd/mm/yyyy hh:mm" : "dd/mm/yyyy";
       worksheetColumn.alignment = { vertical: "middle", wrapText: longest > 34 };
     });
 
@@ -4530,8 +4561,8 @@ async function downloadExcelWorkbook(filename, datasets) {
   URL.revokeObjectURL(url);
 }
 
-function downloadExcelTable(filename, columns, rows, label = "Datos") {
-  return downloadExcelWorkbook(filename, [{ key: label, label, sheetName: label, columns, rows }]);
+function downloadExcelTable(filename, columns, rows, label = "Datos", dateColumns = []) {
+  return downloadExcelWorkbook(filename, [{ key: label, label, sheetName: label, columns, rows, dateColumns }]);
 }
 
 function StoresPanel() {
@@ -5185,24 +5216,18 @@ const GUIA_MESES = [
   "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
   "Julio", "Agosto", "Setiembre", "Octubre", "Noviembre", "Diciembre"
 ];
-const GUIA_DATE_HEADER = "ESTADO";
-const GUIA_CODE_HEADER = "TDA ORIGEN";
-const GUIA_NISSEI_HEADER = "CODIGO NISSEI";
+const GUIA_DATE_HEADER = "FECHA";
+const GUIA_CODE_HEADER = "SERIE Y NRO GUIA";
+const GUIA_ORIGIN_HEADER = "TDA ORIGEN";
 const GUIA_DESTINATION_HEADER = "TDA DESTINO";
-const GUIA_QUANTITY_HEADER = "SERIE";
+const GUIA_QUANTITY_HEADER = "CANT";
 const GUIA_ITEM_BATCH_SIZE = 1000;
 
 function guiaColLetter(ref) {
   return String(ref || "").match(/[A-Za-z]+/)?.[0] || "";
 }
 
-// Varias columnas del reporte tienen el encabezado desalineado de su propio
-// dato (p.ej. "CODIGO NISSEI" trae en realidad el codigo de tienda, no un
-// codigo de producto), asi que no se puede confiar en ningun encabezado
-// salvo "ESTADO" y "TDA ORIGEN" (los que confirmo quien pidio esta
-// funcion). Para identificar cada linea de forma unica dentro de una guia
-// se usa una huella (hash) del contenido completo de la fila en vez de
-// adivinar cual columna es "el codigo del producto".
+// Identifica cada linea por el contenido completo de la fila para evitar duplicados.
 function guiaLineFingerprint(text) {
   let hash = 0xcbf29ce484222325n;
   const prime = 0x100000001b3n;
@@ -5216,6 +5241,18 @@ function guiaLineFingerprint(text) {
 function guiaExcelDateToISODate(rawValue) {
   const text = String(rawValue ?? "").trim();
   if (!text) return null;
+
+  // Las fechas con hora del reporte vienen en formato mes/dia/ano.
+  const reportDate = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?$/i);
+  if (reportDate) {
+    const [, rawMonth, rawDay, rawYear] = reportDate;
+    const year = Number(rawYear);
+    const month = Number(rawMonth);
+    const day = Number(rawDay);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (date.getUTCFullYear() !== year || date.getUTCMonth() + 1 !== month || date.getUTCDate() !== day) return null;
+    return `${rawYear}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
 
   const textDate = text.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/);
   if (textDate) {
@@ -5334,11 +5371,11 @@ async function parseGuiasWorkbook(file) {
   });
   const dateCol = headerCols.find((col) => headerByCol[col] === GUIA_DATE_HEADER);
   const codeCol = headerCols.find((col) => headerByCol[col] === GUIA_CODE_HEADER);
-  const nisseiCol = headerCols.find((col) => headerByCol[col] === GUIA_NISSEI_HEADER);
+  const originCol = headerCols.find((col) => headerByCol[col] === GUIA_ORIGIN_HEADER);
   const destinationCol = headerCols.find((col) => headerByCol[col] === GUIA_DESTINATION_HEADER);
   const quantityCol = headerCols.find((col) => headerByCol[col] === GUIA_QUANTITY_HEADER);
-  if (!dateCol || !codeCol || !quantityCol || (!nisseiCol && !destinationCol)) {
-    throw new Error(`No se encontraron las columnas "${GUIA_DATE_HEADER}", "${GUIA_CODE_HEADER}", "${GUIA_QUANTITY_HEADER}" y una columna de destino en el archivo.`);
+  if (!dateCol || !codeCol || !quantityCol || (!originCol && !destinationCol)) {
+    throw new Error(`No se encontraron las columnas "${GUIA_DATE_HEADER}", "${GUIA_CODE_HEADER}", "${GUIA_QUANTITY_HEADER}" y una columna de origen o destino en el archivo.`);
   }
 
   const guidesByCode = new Map();
@@ -5351,9 +5388,9 @@ async function parseGuiasWorkbook(file) {
     });
     const codigo = String(valuesByCol[codeCol] || "").trim();
     const fecha = guiaExcelDateToISODate(valuesByCol[dateCol]);
-    const nissei = String(valuesByCol[nisseiCol] || "").trim().toUpperCase();
+    const origin = String(valuesByCol[originCol] || "").trim().toUpperCase();
     const destination = String(valuesByCol[destinationCol] || "").trim().toUpperCase();
-    if (!codigo || !fecha || (nissei !== "CD" && destination !== "CD")) continue;
+    if (!codigo || !fecha || (origin !== "CD" && destination !== "CD")) continue;
     if (!guidesByCode.has(codigo)) guidesByCode.set(codigo, fecha);
 
     const rawCantidad = Number(valuesByCol[quantityCol]);
@@ -5452,7 +5489,7 @@ function GuiasPanel() {
       if (!guides.length) {
         setImportStatus({
           type: "error",
-          message: `No se encontraron guias validas en el archivo. Verifica que tenga las columnas "${GUIA_DATE_HEADER}", "${GUIA_CODE_HEADER}" y filas con destino CD.`
+          message: `No se encontraron guias validas en el archivo. Verifica que tenga las columnas "${GUIA_DATE_HEADER}", "${GUIA_CODE_HEADER}" y filas con origen o destino CD.`
         });
         return;
       }
@@ -5561,7 +5598,7 @@ function GuiasPanel() {
         <Alert>
           Sube el Excel de salidas (por ejemplo "Salidas 2026 enero.xlsx"). Cada guia se identifica por su codigo en
           la columna "{GUIA_CODE_HEADER}" y su fecha se toma de la columna "{GUIA_DATE_HEADER}". Solo se toman en
-          cuenta las filas donde "{GUIA_DESTINATION_HEADER}" o "{GUIA_NISSEI_HEADER}" sea CD; el resto se ignora. Tambien se guarda
+          cuenta las filas donde "{GUIA_DESTINATION_HEADER}" o "{GUIA_ORIGIN_HEADER}" sea CD; el resto se ignora. Tambien se guarda
           cada linea de producto de la guia con su cantidad. Puedes importar el mismo
           archivo mas de una vez o archivos de distintos meses: lo que ya existe no se sobrescribe ni se duplica,
           solo se agrega lo que falte.
@@ -5912,13 +5949,16 @@ function DocumentsExporter({ data, exporting, onExportAll }) {
     "Condición de salud": user.condicion_salud || ""
   }));
 
-  const attendanceColumns = ["Fecha", "Trabajador", "Email", "Estado", "Sigla"];
-  const attendanceRows = (data.attendances || []).filter((item) => userIds.has(Number(item.usuario_id))).map((item) => ({
+  const attendancePeople = Object.fromEntries((data.users || []).map((user) => [user.id, user]));
+  const attendanceColumns = ["Fecha", "Trabajador", "Email", "Rol", "Estado", "Sigla", "Comentarios"];
+  const attendanceRows = (data.attendances || []).map((item) => ({
     Fecha: item.fecha,
-    Trabajador: workerNameById[item.usuario_id] || "",
-    Email: workerEmailById[item.usuario_id] || "",
+    Trabajador: attendancePeople[item.usuario_id]?.nombre || attendancePeople[item.usuario_id]?.email || `Usuario ${item.usuario_id}`,
+    Email: attendancePeople[item.usuario_id]?.email || "",
+    Rol: normalizeRole(attendancePeople[item.usuario_id]?.rol || ""),
     Estado: attendanceStateLabel(String(item.estado || "FALTA").toUpperCase()),
-    Sigla: item.sigla || ""
+    Sigla: item.sigla || "",
+    Comentarios: item.observacion || ""
   }));
 
   const activityColumns = ["Fecha", "Trabajador", "Email", "Tarea", "Cantidad", "Turno", "Tiempo (min)", "Puntos"];
@@ -5975,7 +6015,7 @@ function DocumentsExporter({ data, exporting, onExportAll }) {
   const datasets = [
     { key: "errores_incidencias", label: "Errores e incidencias", sheetName: "Errores e incidencias", Icon: AlertTriangle, description: `${incidentRows.length} registros`, filename: "errores_incidencias.xlsx", columns: incidentColumns, rows: incidentRows },
     { key: "usuarios", label: "Usuarios", sheetName: "Usuarios", Icon: UsersRound, description: `${userRows.length} trabajador(es) registrados`, filename: "usuarios.xlsx", columns: userColumns, rows: userRows },
-    { key: "asistencias", label: "Asistencias", sheetName: "Asistencias", Icon: CalendarCheck2, description: `${attendanceRows.length} registro(s) de asistencia`, filename: "asistencias.xlsx", columns: attendanceColumns, rows: attendanceRows },
+    { key: "asistencias", label: "Asistencias", sheetName: "Asistencias", Icon: CalendarCheck2, description: `${attendanceRows.length} registro(s) de asistencia`, filename: "asistencias.xlsx", columns: attendanceColumns, rows: attendanceRows, dateColumns: ["Fecha"] },
     { key: "actividades", label: "Actividades y puntos", sheetName: "Actividades y puntos", Icon: ClipboardCheck, description: `${activityRows.length} registro(s) de actividad`, filename: "actividades.xlsx", columns: activityColumns, rows: activityRows },
     { key: "amonestaciones", label: "Amonestaciones", sheetName: "Amonestaciones", Icon: AlertTriangle, description: `${warningRows.length} documento(s)`, filename: "amonestaciones.xlsx", columns: warningColumns, rows: warningRows },
     { key: "capacitaciones", label: "Capacitaciones", sheetName: "Capacitaciones", Icon: GraduationCap, description: `${trainingRows.length} registro(s)`, filename: "capacitaciones.xlsx", columns: trainingColumns, rows: trainingRows }
@@ -6005,7 +6045,7 @@ function DocumentsExporter({ data, exporting, onExportAll }) {
               variant="secondary"
               icon={FileSpreadsheet}
               disabled={!dataset.rows.length}
-              onClick={() => downloadExcelTable(dataset.filename, dataset.columns, dataset.rows, dataset.sheetName || dataset.label)}
+              onClick={() => downloadExcelTable(dataset.filename, dataset.columns, dataset.rows, dataset.sheetName || dataset.label, dataset.dateColumns)}
             >
               Descargar Excel
             </Button>
