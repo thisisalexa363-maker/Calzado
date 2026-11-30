@@ -30,7 +30,9 @@ async function backendIsCompatible() {
     });
     if (!response.ok || !(response.headers.get("content-type") || "").includes("application/json")) return false;
     const payload = await response.json();
-    return Number(payload.apiVersion) >= 11 &&
+    return Number(payload.apiVersion) >= 13 &&
+      payload.features?.includes("action-audit") &&
+      payload.features?.includes("access-profiles") &&
       payload.features?.includes("attendance-early-exit") &&
       payload.features?.includes("live-group-activities") &&
       payload.features?.includes("live-footwear-dashboard") &&

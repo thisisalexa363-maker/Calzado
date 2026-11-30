@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { loadFootwearDashboard, updateGroupLeaderAverageReference, updateActivityRecord, deleteActivityRecord } from "../lib/repository";
 import { attendanceGroup } from "../lib/operations";
+import { can } from "../lib/accessPolicy";
+import { filterTaskDetailRows } from "../lib/taskDetailFilters";
 import {
   activitiesForCharts,
   averageEmployeeTenureMonths,
@@ -1667,14 +1669,128 @@ function DonutChart({ id, data, ariaLabel, unit = "pares", horizontalLegend = fa
   );
 }
 
-function DataTable({ caption, columns, rows }) {
+function ColumnFilter({ column, filters, onChange, rows }) {
+  const [position, setPosition] = useState(null);
+  const triggerRef = useRef(null);
+  const panelRef = useRef(null);
+  const value = filters[column.key] || "";
+  const active = column.key === "quantity"
+    ? Boolean(filters.quantityMin || filters.quantityMax)
+    : Boolean(value.trim());
+  const options = useMemo(() => [...new Set(rows.map((row) => String(row[column.key] ?? "—")))]
+    .sort((a, b) => a.localeCompare(b, "es", { numeric: true }))
+    .filter((option) => normalizeSearch(option).includes(normalizeSearch(value.trim()))), [rows, column.key, value]);
+
+  function close(restoreFocus = false) {
+    setPosition(null);
+    if (restoreFocus) triggerRef.current?.focus();
+  }
+
+  function mobilePosition(rect) {
+    if (!window.matchMedia("(max-width: 680px)").matches) return {};
+    const viewport = window.visualViewport;
+    const width = viewport?.width || window.innerWidth;
+    const height = viewport?.height || window.innerHeight;
+    const x = viewport?.offsetLeft || 0;
+    const y = viewport?.offsetTop || 0;
+    const maxHeight = Math.max(80, Math.min(400, height - 24));
+    return { width: Math.min(340, width - 24), left: x + (width - Math.min(340, width - 24)) / 2,
+      top: Math.max(y + 12, Math.min(rect.bottom + 6, y + height - maxHeight - 12)),
+      bottom: undefined, maxHeight };
+  }
+
+  useEffect(() => {
+    if (!position) return undefined;
+    panelRef.current?.querySelector("input")?.focus();
+    const outside = (event) => {
+      if (!panelRef.current?.contains(event.target) && !triggerRef.current?.contains(event.target)) close();
+    };
+    const keydown = (event) => {
+      if (event.key === "Escape") { event.stopPropagation(); close(true); }
+    };
+    const scroll = (event) => {
+      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect || (!window.matchMedia("(max-width: 680px)").matches && (rect.bottom < 0 || rect.top > window.innerHeight))) { close(); return; }
+      const below = window.innerHeight - rect.bottom - 16;
+      const above = rect.top - 16;
+      const placeAbove = below < 260 && above > below;
+      setPosition((current) => current && ({ ...current,
+        left: Math.max(12, Math.min(rect.right - current.width, window.innerWidth - current.width - 12)),
+        top: placeAbove ? undefined : rect.bottom + 6,
+        bottom: placeAbove ? window.innerHeight - rect.top + 6 : undefined,
+        maxHeight: Math.max(100, Math.min(380, placeAbove ? above : below)),
+        ...mobilePosition(rect)
+      }));
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", keydown, true);
+    document.addEventListener("scroll", scroll, true);
+    window.addEventListener("resize", scroll);
+    window.visualViewport?.addEventListener("resize", scroll);
+    window.visualViewport?.addEventListener("scroll", scroll);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", keydown, true);
+      document.removeEventListener("scroll", scroll, true);
+      window.removeEventListener("resize", scroll);
+      window.visualViewport?.removeEventListener("resize", scroll);
+      window.visualViewport?.removeEventListener("scroll", scroll);
+    };
+  }, [Boolean(position)]);
+
+  return <>
+    <button type="button" ref={triggerRef} className={`pbi-column-filter-trigger${active ? " is-active" : ""}`}
+      aria-label={`Filtrar columna ${column.label}${active ? ": activo" : ""}`} aria-expanded={Boolean(position)} aria-haspopup="dialog"
+      onClick={() => {
+        if (position) { close(); return; }
+        const rect = triggerRef.current.getBoundingClientRect();
+        const width = Math.min(280, window.innerWidth - 24);
+        const below = window.innerHeight - rect.bottom - 16;
+        const above = rect.top - 16;
+        const placeAbove = below < 260 && above > below;
+        const computed = getComputedStyle(triggerRef.current);
+        const theme = Object.fromEntries(["--pbi-card", "--pbi-ink", "--pbi-line-strong", "--pbi-gold", "--pbi-tint", "--pbi-blue"].map((key) => [key, computed.getPropertyValue(key)]));
+        setPosition({ ...theme, width, left: Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12)),
+          ...(placeAbove ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 6 }),
+          maxHeight: Math.max(100, Math.min(380, placeAbove ? above : below)), ...mobilePosition(rect) });
+      }}><span aria-hidden="true">{active ? "●" : "▾"}</span></button>
+    {position ? createPortal(
+      <div ref={panelRef} className="pbi-column-filter-popover" style={position} role="dialog" aria-label={`Filtro de ${column.label}`}>
+        <div className="pbi-column-filter-heading"><strong>{column.label}</strong><button type="button" aria-label={`Cerrar filtro de ${column.label}`} onClick={() => close(true)}>×</button></div>
+        {column.key === "quantity" ? <>
+          <label>Mínimo<input type="number" step="any" placeholder="Sin mínimo" aria-label="Cantidad mínima" value={filters.quantityMin || ""} onChange={(event) => onChange("quantityMin", event.target.value)} /></label>
+          <label>Máximo<input type="number" step="any" placeholder="Sin máximo" aria-label="Cantidad máxima" value={filters.quantityMax || ""} onChange={(event) => onChange("quantityMax", event.target.value)} /></label>
+        </> : <>
+          <input type="search" placeholder={column.key === "date" ? "Escribir dd/mm/aaaa…" : "Escribir o buscar un valor…"} aria-label={`Buscar en columna ${column.label}`} value={value} onChange={(event) => onChange(column.key, event.target.value)} />
+          <div className="pbi-column-filter-options">
+            {options.map((option) => <button type="button" key={option} onClick={() => { onChange(column.key, option); close(true); }}>{option}</button>)}
+            {!options.length ? <p>No hay valores coincidentes.</p> : null}
+          </div>
+        </>}
+        <div className="pbi-column-filter-footer">
+          <button type="button" onClick={() => { if (column.key === "quantity") { onChange("quantityMin", ""); onChange("quantityMax", ""); } else onChange(column.key, ""); close(true); }}>Quitar filtro</button>
+          <button type="button" onClick={() => close(true)}>Listo</button>
+        </div>
+      </div>, document.fullscreenElement || document.body
+    ) : null}
+  </>;
+}
+
+function DataTable({ caption, columns, rows, columnFilters, onColumnFilterChange, filterRows = rows }) {
   return (
     <div className="pbi-table-wrap">
       <table className="pbi-data-table">
         <caption>{caption}</caption>
         <thead>
           <tr>
-            {columns.map((column) => <th key={column.key} scope="col">{column.label}</th>)}
+            {columns.map((column) => <th key={column.key} scope="col">
+              <span className={columnFilters ? "pbi-column-heading" : undefined}>{column.label}
+              {columnFilters && column.key !== "actions" ? (
+                <ColumnFilter column={column} filters={columnFilters} onChange={onColumnFilterChange} rows={filterRows} />
+              ) : null}
+              </span>
+            </th>)}
           </tr>
         </thead>
         <tbody>
@@ -2266,7 +2382,8 @@ function productionUnit(task) {
   return configured || "unidades";
 }
 
-export default function FootwearDashboard({ onLogout }) {
+export default function FootwearDashboard({ user, onLogout }) {
+  const restrictedDashboard = !can(user, "dashboard.full");
   const dashboardRef = useRef(null);
   const dashboardRequestRef = useRef(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -2299,6 +2416,7 @@ export default function FootwearDashboard({ onLogout }) {
   const [hourlyReferenceStatus, setHourlyReferenceStatus] = useState("");
   const [quantityRankingTaskId, setQuantityRankingTaskId] = useState("");
   const [detailTaskIds, setDetailTaskIds] = useState([]);
+  const [detailColumnFilters, setDetailColumnFilters] = useState({});
   const [selectedTaskTypes, setSelectedTaskTypes] = useState([]);
   const [selectedIncidentTaskIds, setSelectedIncidentTaskIds] = useState([]);
   const [qualityRecordKind, setQualityRecordKind] = useState("todos");
@@ -2701,6 +2819,7 @@ export default function FootwearDashboard({ onLogout }) {
         task: task?.shortName || "Tarea no disponible",
         shift: row.shift || "—",
         quantity: numberFormatter.format(row.quantity || 0),
+        quantityValue: Number(row.quantity || 0),
         unit: String(task?.unit || "").trim() || productionUnit(task),
         guideNumber: row.guideNumber || "—",
         lote: row.lote || "—",
@@ -2711,6 +2830,8 @@ export default function FootwearDashboard({ onLogout }) {
         raw: row
       };
     });
+  const filteredTaskDetailRows = filterTaskDetailRows(taskDetailRows, detailColumnFilters);
+  const detailColumnFilterCount = Object.values(detailColumnFilters).filter((value) => String(value).trim()).length;
   const averageActivities = visibleActivities;
   // Estas dos tarjetas dependen únicamente de la fecha global. No deben
   // desaparecer por los filtros de trabajador, cargo, inactivos o tipo de
@@ -2726,7 +2847,8 @@ export default function FootwearDashboard({ onLogout }) {
     "envio nuevo",
     "visita de tienda"
   ]);
-  const filteredActivityKpis = OPERATIONAL_TASKS.filter((task) => task.requiresTime).slice(0, 5).map((task) => {
+  const timedKpiTasks = OPERATIONAL_TASKS.filter((task) => task.requiresTime);
+  const filteredActivityKpis = (restrictedDashboard ? timedKpiTasks : timedKpiTasks.slice(0, 5)).map((task) => {
     const rows = averageActivities.filter((row) => row.taskId === task.id);
     return { label: task.shortName, unit: String(task.unit || "").trim() || productionUnit(task), ...timedActivityKpi(rows) };
   });
@@ -3133,6 +3255,7 @@ export default function FootwearDashboard({ onLogout }) {
     setHourlyRankingTaskId("");
     setQuantityRankingTaskId("");
     setDetailTaskIds([]);
+    setDetailColumnFilters({});
     setSelectedTaskTypes([]);
     setSelectedIncidentTaskIds([]);
     setIncidentAreaIds([]);
@@ -3201,6 +3324,7 @@ export default function FootwearDashboard({ onLogout }) {
 
   const activeFilterCount = [
     productionMonths, selectedProductionRoles, detailTaskIds, selectedTaskTypes,
+    detailColumnFilterCount ? [detailColumnFilterCount] : [],
     hourlyRankingTaskId ? [hourlyRankingTaskId] : [], quantityRankingTaskId ? [quantityRankingTaskId] : [],
     selectedRoles,
     selectedIncidentTaskIds, qualityRecordKind === "errores" ? [] : [qualityRecordKind],
@@ -3353,6 +3477,25 @@ export default function FootwearDashboard({ onLogout }) {
         </aside>
 
         <main className={`pbi-main${!dashboardData ? " is-data-loading" : ""}`} aria-busy={!dashboardData}>
+          {restrictedDashboard ? <div className="pbi-report">
+            <section className="pbi-kpi-grid pbi-kpi-grid--activities" aria-label="Indicadores de producción autorizados">
+              {filteredActivityKpis.map((item) => <ActivityKpi key={item.label} {...item} />)}
+            </section>
+            <section className="pbi-important-kpis" aria-label="Indicadores operativos autorizados">
+              {can(user, "dashboard.ingreso") ? <LeaderOperationKpi label="Ingreso" summary={intakeSummary} periodLabel={selectedMonthTitleLabel} /> : null}
+              {can(user, "dashboard.despacho") ? <><LeaderOperationKpi label="Despacho" summary={dispatchSummary} periodLabel={selectedMonthTitleLabel} /><SystemExitsKpi pairs={guiasTotalPares} periodLabel={selectedMonthTitleLabel} />
+                {can(user, "dashboard.errors") ? <IndicatorKpi {...filteredIndicators.find((item) => item.label === "Margen de error")} /> : null}
+                <PairedMetricKpi label={`Promedio Guías y Pares · ${selectedMonthTitleLabel}`} items={[{ detail: "Guías", value: oneDecimalFormatter.format(guiasAvgPerDay) }, { detail: "Pares", value: oneDecimalFormatter.format(paresAvgPerDay) }]} />
+                <PairedMetricKpi label={`Totales Guías y Pares · ${selectedMonthTitleLabel}`} items={[{ detail: "Guías", value: numberFormatter.format(totalGuideCount) }, { detail: "Pares", value: numberFormatter.format(guiasTotalPares) }]} /></> : null}
+              {can(user, "dashboard.ingreso") ? <><IndicatorKpi {...filteredIndicators.find((item) => item.label === "Promedio de días de etiquetado")} /><LotProgressCard lots={lotes} selectedCode={selectedLotCode} onChange={setSelectedLotCode} labeledPairs={labeledPairsInLot} compact /></> : null}
+            </section>
+            <div className="pbi-content-grid">
+              {can(user, "dashboard.lots") ? <Card id="pbi-lote-duration" title="Días de Duración de Lotes" meta="Clasificado y etiquetado por separado" className="pbi-card--chart pbi-card--span-6"><LoteDurationChart lots={dashboardData?.lotes || []} /></Card> : null}
+              {can(user, "dashboard.errors") ? <Card id="pbi-errors-task" title={`Distribución de ${qualityLabel} por Tarea · ${selectedMonthTitleLabel}`} meta={`${visibleQualityRecords.length} registro(s)`} className="pbi-card--chart pbi-card--quality-donut pbi-card--span-6">
+                <DonutChart id="pbi-errors-task" data={filteredErrorsByTask} ariaLabel={`${qualityLabel} agrupados por tarea`} unit="registros" />
+              </Card> : null}
+            </div>
+          </div> :
           <div className="pbi-report">
             <section className="pbi-kpi-grid pbi-kpi-grid--personnel" aria-label="Resumen de personal">
               {personnelKpis.map((item) => <PersonnelKpi key={item.label} {...item} />)}
@@ -3429,15 +3572,23 @@ export default function FootwearDashboard({ onLogout }) {
                 <Card
                   id="pbi-task-detail"
                   title={`Detalle de Registro de Tareas · ${selectedMonthTitleLabel}`}
-                  meta={`${taskDetailRows.length} registros`}
+                  meta={detailColumnFilterCount ? `${filteredTaskDetailRows.length} de ${taskDetailRows.length} registros` : `${taskDetailRows.length} registros`}
                   className="pbi-card--table pbi-card--task-detail-scroll pbi-card--span-12"
                   expandable
                 >
                   <div className="pbi-table-local-filter">
                     <MultiSlicer id="task-detail-tasks" label="Filtrar tarea en la tabla" options={operationalTaskOptions} selected={detailTaskIds} onChange={setDetailTaskIds} allLabel="Todas" />
                   </div>
+                  <div className="pbi-task-filter-summary">
+                    <span aria-live="polite">{filteredTaskDetailRows.length} registros encontrados. Los filtros de las columnas se combinan.</span>
+                    <button type="button" disabled={!detailColumnFilterCount && !detailTaskIds.length} onClick={() => { setDetailColumnFilters({}); setDetailTaskIds([]); }}>Limpiar filtros de esta tabla</button>
+                  </div>
+                  {detailColumnFilters.quantityMin !== undefined && detailColumnFilters.quantityMin !== "" && detailColumnFilters.quantityMax !== undefined && detailColumnFilters.quantityMax !== "" && Number(detailColumnFilters.quantityMin) > Number(detailColumnFilters.quantityMax) ? <p role="status">La cantidad mínima debe ser menor o igual a la máxima.</p> : null}
                   <DataTable
                     caption="Detalle de registros operativos por tarea"
+                    columnFilters={detailColumnFilters}
+                    filterRows={taskDetailRows}
+                    onColumnFilterChange={(key, value) => setDetailColumnFilters((current) => ({ ...current, [key]: value }))}
                     columns={[
                       { key: "date", label: "Fecha" },
                       { key: "hora", label: "Hora" },
@@ -3479,7 +3630,7 @@ export default function FootwearDashboard({ onLogout }) {
                       },
                       { key: "createdAt", label: "Creado el" }
                     ]}
-                    rows={taskDetailRows}
+                    rows={filteredTaskDetailRows}
                   />
                 </Card>
 
@@ -3885,7 +4036,7 @@ export default function FootwearDashboard({ onLogout }) {
                 </Card>
               </div>
             </section>
-          </div>
+          </div>}
         </main>
 
         <footer className="pbi-footer">

@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import { applyScoringRules, calculatePoints, getTaskFieldFlags, getTaskRequiredFlags } from "./src/lib/scoring.js";
 import { buildDashboardPayroll } from "./src/lib/dashboardMetrics.js";
+import { accessRole, effectiveAccess, scopedDashboard } from "./src/lib/accessPolicy.js";
+import { shouldAudit, startAudit, finishAudit, readAudit } from "./services/action_audit.mjs";
+import { readAccess, allowedRoute, handleAccessApi, hashPassword, verifyPassword } from "./services/access_control.mjs";
 import {
   gmailConfiguration,
   localDateTimeParts,
@@ -77,6 +80,21 @@ const supabase = createClient(supabaseUrl, supabaseKey, {
 });
 
 function sendJson(response, status, payload) {
+  if (response.audit && !response.auditFinishing) {
+    response.auditFinishing = true;
+    return finishAudit(supabase, response.audit, status, response.auditRequest.rawBody, payload).then(() => writeJson(response, status, payload)).catch(() => {
+      writeJson(response, 503, { error: "La operación pudo haberse aplicado, pero no se confirmó su resultado en el historial. Revisa los datos antes de repetirla." });
+    });
+  }
+  return writeJson(response, status, payload);
+}
+function writeJson(response, status, payload) {
+  if (status === 200 && response.access && !response.access.systems) {
+    if (response.apiPath === "/api/dashboard") payload = scopedDashboard(payload, response.access);
+    if (response.apiPath === "/api/users" && payload.users && !response.access.permissions.includes("users")) {
+      payload = { users: payload.users.map(({ id,nombre,email,rol,tipo,activo,perfil_acceso,es_sistema,rol_acceso }) => ({id,nombre,email,rol,tipo,activo,perfil_acceso,es_sistema,rol_acceso})) };
+    }
+  }
   response.writeHead(status, {
       "content-type": "application/json; charset=utf-8",
       "access-control-allow-origin": "*",
@@ -87,6 +105,7 @@ function sendJson(response, status, payload) {
 }
 
 function readBody(request) {
+  if (request.rawBody !== undefined) return Promise.resolve(request.rawBody);
   return new Promise((resolve, reject) => {
     let body = "";
     request.on("data", (chunk) => {
@@ -96,7 +115,7 @@ function readBody(request) {
         reject(new Error("Solicitud demasiado grande."));
       }
     });
-    request.on("end", () => resolve(body));
+    request.on("end", () => { request.rawBody = body; resolve(body); });
     request.on("error", reject);
   });
 }
@@ -111,6 +130,7 @@ function issueSessionToken(user) {
 }
 
 function readSession(request) {
+  if (request.authSession) return request.authSession;
   if (!sessionSecret) return null;
   const authorization = String(request.headers.authorization || "");
   const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
@@ -136,7 +156,7 @@ function requireAdministrator(request, response) {
     return false;
   }
   const session = readSession(request);
-  if (!session || normalizeRole(session.rol) !== "administrador") {
+  if (!session || (!request.accessAuthorized && normalizeRole(session.rol) !== "administrador")) {
     sendJson(response, 401, { error: "La sesion de administrador no es valida. Cierra sesion e ingresa nuevamente." });
     return false;
   }
@@ -145,6 +165,10 @@ function requireAdministrator(request, response) {
 
 function requireSessionRole(request, response, allowedRoles) {
   const session = readSession(request);
+  if (session && request.accessAuthorized && !allowedRoles.includes(normalizeRole(session.rol))) {
+    // The central permission gate has already authorized this exact operation.
+    return session;
+  }
   if (!session || !allowedRoles.includes(normalizeRole(session.rol))) {
     sendJson(response, 403, { error: "Tu sesión no tiene permiso para realizar esta operación." });
     return null;
@@ -166,10 +190,9 @@ async function handleLogin(request, response) {
 
     const result = await supabase
       .from("usuarios")
-      .select("id,nombre,email,rol,tipo,activo,created_at,fecha_cumpleanos,sueldo")
+      .select("id,nombre,email,password_hash,rol,tipo,activo,created_at,fecha_cumpleanos")
       .eq("email", email)
       .neq("tipo", "Apoyo")
-      .eq("password_hash", password)
       .limit(1);
 
     if (result.error) {
@@ -177,12 +200,12 @@ async function handleLogin(request, response) {
       return;
     }
 
-    if (!result.data?.length) {
+    if (!result.data?.length || !verifyPassword(password, result.data[0].password_hash)) {
       sendJson(response, 401, { error: "Credenciales invalidas o usuario no existe." });
       return;
     }
 
-    const user = result.data[0];
+    const { password_hash: _passwordHash, ...user } = result.data[0];
     if (!isActive(user.activo)) {
       sendJson(response, 423, {
         code: "ACCOUNT_BLOCKED",
@@ -190,6 +213,11 @@ async function handleLogin(request, response) {
       });
       return;
     }
+    user.access = await readAccess(supabase, user);
+    user.rol_base = user.rol;
+    user.rol = accessRole(user.access, user.rol);
+    response.audit = await startAudit(supabase, user, "/api/login", "POST");
+    response.auditRequest = request;
     sendJson(response, 200, { user, sessionToken: issueSessionToken(user) });
   } catch (error) {
     sendJson(response, 500, { error: error.message || "No se pudo iniciar sesion." });
@@ -474,7 +502,13 @@ async function selectUsers() {
     movementByUser.set(userId, summary);
   }
 
-  return (usersResult.data || []).filter((user) => user.tipo !== "Apoyo").map((user) => {
+  const assignments = await supabase.from("usuarios_acceso").select("user_id,profile_id,overrides");
+  if (assignments.error) throw assignments.error;
+  const profiles = await supabase.from("perfiles_acceso").select("id,name,permissions");
+  if (profiles.error) throw profiles.error;
+  const assignmentById = new Map(assignments.data.map((row) => [row.user_id, row]));
+  const profileById = new Map(assignments.data.map((row) => [row.user_id, row.profile_id]));
+  return (usersResult.data || []).filter((user) => user.tipo !== "Apoyo" && profileById.get(user.id) !== "sistemas").map((user) => {
     const summary = movementByUser.get(Number(user.id)) || {};
     const ingreso = summary.ingreso?.fecha_movimiento || null;
     const salida = summary.salida?.fecha_movimiento || null;
@@ -482,6 +516,9 @@ async function selectUsers() {
     const safeUser = Object.fromEntries(Object.entries(user).filter(([key]) => !/password|secret|token|api[_-]?key/i.test(key)));
     return {
       ...safeUser,
+      perfil_acceso: profileById.get(user.id) || null,
+      rol_acceso: accessRole(effectiveAccess(user.rol,assignmentById.get(user.id),profiles.data),user.rol),
+      es_sistema: profileById.get(user.id) === "sistemas",
       fecha_ingreso: ingreso,
       fecha_salida: salidaValida ? salida : null,
       motivo_salida: salidaValida ? (summary.salida?.motivo || null) : null
@@ -721,7 +758,7 @@ function userPayloadForDb(body, { creating = false } = {}) {
       body.fecha_cumpleanos === undefined ? undefined : body.fecha_cumpleanos || null,
     sueldo,
     hijos,
-    password_hash: body.password_hash === undefined ? undefined : String(body.password_hash)
+    password_hash: body.password_hash === undefined ? undefined : hashPassword(body.password_hash)
   };
 
   for (const field of OPTIONAL_TEXT_USER_FIELDS) {
@@ -1307,7 +1344,7 @@ async function handleReadTrainingStatus(request, response, courseId) {
 
     const [courseResult, usersResult, progressResult] = await Promise.all([
       supabase.from("capacitaciones").select("id,id_curso,orden,nombre_curso,nro_horas,inversion_curso").eq("id_curso", normalizedCourseId).maybeSingle(),
-      supabase.from("usuarios").select("id,nombre,email,rol,tipo,activo").order("nombre", { ascending: true }),
+      supabase.from("usuarios").select("id,nombre,email,rol,tipo,activo").or("email.is.null,email.neq.sistemas").order("nombre", { ascending: true }),
       supabase
         .from("usuario_capacitaciones")
         .select("id,usuario_id,capacitacion_id,curso_id,estado,completado,completado_en,completado_por,created_at,updated_at,duracion,encargado")
@@ -1545,7 +1582,10 @@ async function handleReadFootwearDashboard(request, response) {
 
     // Personal y asistencia abarcan todos los roles. Los graficos de
     // produccion aplican aparte su filtro de operantes y lideres de equipo.
-    const dashboardUsers = users;
+    const systemsUsers = await supabase.from("usuarios_acceso").select("user_id").eq("profile_id", "sistemas");
+    if (systemsUsers.error) throw systemsUsers.error;
+    const systemsIds = new Set(systemsUsers.data.map((row) => row.user_id));
+    const dashboardUsers = users.filter((user) => !systemsIds.has(user.id));
     const dashboardUserIds = new Set(dashboardUsers.map((user) => Number(user.id)));
     const dashboardWorkerRecords = workerRecords.filter((row) => (
       dashboardUserIds.has(Number(row.usuario_id || row.trabajador_id))
@@ -2532,7 +2572,8 @@ function validateLotePayload(body) {
 async function validateLoteResponsible(usuarioId) {
   const result = await supabase.from("usuarios").select("id,rol,activo").eq("id", usuarioId).maybeSingle();
   if (result.error) throw result.error;
-  if (!result.data || normalizeRole(result.data.rol) !== "lider de equipo" || !isActive(result.data.activo)) {
+  const access = result.data ? await readAccess(supabase, result.data) : null;
+  if (!result.data || accessRole(access, normalizeRole(result.data.rol)) !== "lider de equipo" || !isActive(result.data.activo)) {
     throw invalidLote("Selecciona un líder de equipo activo y valido.");
   }
 }
@@ -3668,12 +3709,13 @@ async function handleReadActivityLogs(request, response) {
     const url = new URL(request.url, `http://${request.headers.host}`);
     const workerId = url.searchParams.get("workerId");
     const source = url.searchParams.get("source");
-    if (normalizeRole(session.rol) !== "administrador" && workerId && Number(workerId) !== Number(session.id)) {
+    const canReadAll = ["administrador", "lider de equipo", "otros"].includes(normalizeRole(session.rol)) || session.access.permissions.some((key) => ["records", "documents", "leader.ranking"].includes(key));
+    if (!canReadAll && workerId && Number(workerId) !== Number(session.id)) {
       sendJson(response, 403, { error: "No puedes consultar los registros de otro usuario." });
       return;
     }
     if (source === "registros_tareas") {
-      if (!["administrador", "lider de equipo", "otros"].includes(normalizeRole(session.rol))) {
+      if (!canReadAll) {
         sendJson(response, 403, { error: "Tu rol no puede consultar la tabla completa." });
         return;
       }
@@ -3681,7 +3723,7 @@ async function handleReadActivityLogs(request, response) {
       sendJson(response, 200, { logs: await attachBrandBreakdown(rows.map(normalizeActivityLog)) });
       return;
     }
-    sendJson(response, 200, { logs: await selectActivityLogs(workerId) });
+    sendJson(response, 200, { logs: await selectActivityLogs(canReadAll ? workerId : session.id) });
   } catch (error) {
     sendJson(response, 500, { error: error.message || "No se pudieron cargar los registros." });
   }
@@ -3693,7 +3735,7 @@ async function handleReadOperationalRecords(request, response) {
     if (!session) return;
     const url = new URL(request.url, `http://${request.headers.host}`);
     const source = url.searchParams.get("source") === "time" ? "time" : "normal";
-    if (source === "time" && normalizeRole(session.rol) !== "administrador") {
+    if (source === "time" && !session.access.systems && !session.access.permissions.some((key) => ["records", "documents"].includes(key))) {
       sendJson(response, 403, { error: "Tu rol no puede consultar todos los registros por tiempo." });
       return;
     }
@@ -3703,6 +3745,9 @@ async function handleReadOperationalRecords(request, response) {
     const page = Math.max(1, Number.parseInt(url.searchParams.get("page") || "1", 10));
     const pageSize = Math.min(100, Math.max(10, Number.parseInt(url.searchParams.get("pageSize") || "25", 10)));
     const workerId = Number(url.searchParams.get("workerId"));
+    if (normalizeRole(session.rol) === "operante" && !session.access.permissions.some((key) => ["records", "documents", "leader.ranking"].includes(key)) && workerId !== Number(session.id)) {
+      sendJson(response, 403, { error: "Solo puedes consultar tus propios registros." }); return;
+    }
     const managerId = Number(url.searchParams.get("managerId"));
     const taskId = Number(url.searchParams.get("taskId"));
     const lot = String(url.searchParams.get("lot") || "").trim();
@@ -3745,7 +3790,7 @@ async function handleReadOperationalRecords(request, response) {
     let catalogs;
     if (includeCatalogs) {
       const [allUsersResult, allTasks, lotesResult, catalogRecordRows] = await Promise.all([
-        supabase.from("usuarios").select("id,nombre,email,rol,tipo,activo").order("nombre", { ascending: true }),
+        supabase.from("usuarios").select("id,nombre,email,rol,tipo,activo").or("email.is.null,email.neq.sistemas").order("nombre", { ascending: true }),
         selectTasks(),
         supabase.from("lotes").select("codigo_lote,es_general").order("codigo_lote", { ascending: true }),
         selectAllDashboardRows(table)
@@ -4227,7 +4272,7 @@ async function selectAverageReferencesByTask() {
 async function loadGroupLeaderData() {
   const tableName = await getTaskTableName();
   const [usersResult, tasksResult, recordsResult, brandsResult, storesResult, averageReferenceResult] = await Promise.all([
-    supabase.from("usuarios").select("id,nombre,email,rol,tipo,activo").order("id", { ascending: true }),
+    supabase.from("usuarios").select("id,nombre,email,rol,tipo,activo").or("email.is.null,email.neq.sistemas").order("id", { ascending: true }),
     supabase.from(tableName).select("*").eq("es_operativa", true).order("id", { ascending: true }),
     selectGroupLeaderRecordRows((query) => query.order("created_at", { ascending: false })),
     supabase.from("marcas").select("*").order("nombre", { ascending: true }),
@@ -4241,7 +4286,10 @@ async function loadGroupLeaderData() {
   if (brandsResult.error) throw brandsResult.error;
   if (storesResult.error) throw storesResult.error;
 
-  const users = usersResult.data || [];
+  const accessAssignments = await supabase.from("usuarios_acceso").select("user_id,profile_id");
+  if (accessAssignments.error) throw accessAssignments.error;
+  const profilesByUser = new Map(accessAssignments.data.map((row) => [row.user_id, row.profile_id]));
+  const users = (usersResult.data || []).filter((user) => profilesByUser.get(user.id) !== "sistemas");
   const recordTasks = (tasksResult.data || []).filter((task) => isGroupLeaderTimeTask(task));
   const tasks = recordTasks.filter((task) => isActive(task.activo));
   const workers = users.filter((user) => isTimedTaskWorkerRole(user.rol) && isActive(user.activo))
@@ -4881,7 +4929,7 @@ async function handleUpdateGroupLeaderRecord(request, response, recordId) {
     if (currentResult.error) throw currentResult.error;
     const current = currentResult.data;
     if (!current) throw invalidGroupRecord("Registro no encontrado.", 404);
-    const administrator = normalizeRole(session.rol) === "administrador";
+    const administrator = session.access.systems || session.access.permissions.includes("records");
     if (!administrator && Number(current.encargado_id) !== Number(session.id)) {
       throw invalidGroupRecord("Solo el jefe que creo el registro puede editarlo.", 403);
     }
@@ -4947,7 +4995,7 @@ async function handleDeleteGroupLeaderRecord(request, response, recordId) {
     if (currentResult.error) throw currentResult.error;
     const current = currentResult.data;
     if (!current) throw invalidGroupRecord("Registro no encontrado.", 404);
-    const administrator = normalizeRole(session.rol) === "administrador";
+    const administrator = session.access.systems || session.access.permissions.includes("records");
     if (!administrator && Number(current.encargado_id) !== Number(session.id)) {
       throw invalidGroupRecord("Solo el jefe que creo el registro puede eliminarlo.", 403);
     }
@@ -5002,7 +5050,7 @@ async function selectLiveGroupLeaderActivities() {
 
   const activityIds = activities.map((item) => Number(item.id));
   const [usersResult, tasksResult, brandsResult, storesResult, historyResult] = await Promise.all([
-    supabase.from("usuarios").select("id,nombre,email,tipo"),
+    supabase.from("usuarios").select("id,nombre,email,tipo").or("email.is.null,email.neq.sistemas"),
     supabase.from(await getTaskTableName()).select("*"),
     supabase.from("marcas").select("id,nombre"),
     supabase.from("tiendas").select("id,nombre"),
@@ -5496,7 +5544,7 @@ async function handleDeleteIncidentTask(request, response, taskId) {
 
 async function loadIncidentData() {
   const [usersResult, tasksResult, storesResult, areasResult, incidentsResult] = await Promise.all([
-    supabase.from("usuarios").select("id,nombre,email,rol,tipo,activo").order("id", { ascending: true }),
+    supabase.from("usuarios").select("id,nombre,email,rol,tipo,activo").or("email.is.null,email.neq.sistemas").order("id", { ascending: true }),
     supabase.from("tarea_error").select("id,nombre,activo").order("id", { ascending: true }),
     supabase.from("tiendas").select("id,nombre,activo").order("id", { ascending: true }),
     supabase.from("areas_departamento").select("id,nombre").order("nombre", { ascending: true }),
@@ -5772,6 +5820,73 @@ export async function handleRequest(request, response, { serveFiles = true } = {
 
   const apiUrl = new URL(request.url, `http://${request.headers.host}`);
   const apiPath = decodeURIComponent(apiUrl.pathname);
+  if (apiPath.startsWith("/api/") && !["/api/login", "/api/health"].includes(apiPath.replace(/\/$/, ""))) {
+    try {
+      const signed = readSession(request);
+      if (!signed) { sendJson(response, 401, { error: "Inicia sesión nuevamente." }); return; }
+      const result = await supabase.from("usuarios").select("id,nombre,email,rol,tipo,activo").eq("id", signed.id).maybeSingle();
+      if (result.error) throw result.error;
+      if (!result.data || !isActive(result.data.activo)) { sendJson(response, 401, { error: "Cuenta inactiva o inexistente." }); return; }
+      const access = await readAccess(supabase, result.data);
+      const user = { ...result.data, rol_base: result.data.rol, rol: accessRole(access, result.data.rol), access };
+      if (shouldAudit(apiPath.replace(/\/$/, "")) || (apiPath === "/api/access/audit" && !access.systems)) {
+        response.audit = await startAudit(supabase, user, apiPath.replace(/\/$/, ""), request.method);
+        response.auditRequest = request;
+        if (!["GET", "HEAD"].includes(request.method)) await readBody(request);
+      }
+      if (!allowedRoute(access, apiPath.replace(/\/$/, ""), request.method, apiUrl.searchParams)) {
+        sendJson(response, 403, { error: "Tu perfil no tiene permiso para esta operación." }); return;
+      }
+      request.authSession = { ...signed, ...user };
+      request.accessAuthorized = true;
+      response.access = access;
+      response.apiPath = apiPath.replace(/\/$/, "");
+      if (apiPath === "/api/session") { sendJson(response, 200, { user }); return; }
+      if (apiPath === "/api/logout" && request.method === "POST") { sendJson(response, 200, { saved: true }); return; }
+      if (apiPath === "/api/access/audit" && request.method === "GET") { sendJson(response, 200, await readAudit(supabase, apiUrl.searchParams)); return; }
+      if (apiPath.startsWith("/api/access")) {
+        const body = request.method === "GET" ? {} : JSON.parse(await readBody(request) || "{}");
+        const result = await handleAccessApi(supabase, request.authSession, request.method, apiPath, body);
+        sendJson(response, result.status, result.body); return;
+      }
+      if (apiPath === "/api/penalizaciones") {
+        if (request.method === "GET") {
+          const result = await supabase.from("penalizaciones").select("*");
+          if (result.error) throw result.error;
+          sendJson(response, 200, { items: result.data }); return;
+        }
+        if (request.method === "PUT") {
+          const { items } = JSON.parse(await readBody(request) || "{}");
+          const keys = ["carta_amonestacion", "memorandum", "inasistencia", "tardanza"];
+          if (!Array.isArray(items) || !items.length || items.some((row) => !keys.includes(row.clave) || !Number.isFinite(Number(row.puntos)) || Number(row.puntos) < 0)) throw new Error("Penalizaciones inválidas.");
+          const payload = items.map(({clave,etiqueta,descripcion,puntos}) => ({clave,etiqueta,descripcion,puntos:Number(puntos),updated_at:new Date().toISOString()}));
+          const result = await supabase.from("penalizaciones").upsert(payload, { onConflict: "clave" }).select("*");
+          if (result.error) throw result.error;
+          sendJson(response, 200, { items: result.data }); return;
+        }
+        sendJson(response, 405, { error: "Método no permitido." }); return;
+      }
+      // A regular administrator cannot take over or remove the systems account.
+      const target = apiPath.match(/^\/api\/users\/(\d+)\/?$/);
+      if (target && ["PATCH", "DELETE"].includes(request.method) && !access.systems) {
+        const protectedUser = await supabase.from("usuarios_acceso").select("profile_id").eq("user_id", Number(target[1])).maybeSingle();
+        if (protectedUser.error) throw protectedUser.error;
+        if (protectedUser.data?.profile_id === "sistemas") { sendJson(response, 403, { error: "La cuenta Sistemas está protegida." }); return; }
+      }
+      if (!access.systems && ((apiPath === "/api/users" && request.method === "POST") || (target && ["PATCH", "DELETE"].includes(request.method)))) {
+        const body = request.method === "DELETE" ? {} : JSON.parse(await readBody(request) || "{}");
+        const existing = target ? await supabase.from("usuarios").select("id,rol").eq("id", Number(target[1])).maybeSingle() : { data: null };
+        if (existing.error) throw existing.error;
+        const currentAccess = existing.data ? await readAccess(supabase, existing.data) : null;
+        const nextAccess = await readAccess(supabase, { id: existing.data?.id || -1, rol: body.rol || existing.data?.rol || "operante" });
+        if ([currentAccess, nextAccess].some((item) => item && (item.systems || item.permissions.some((key) => !access.permissions.includes(key))))) {
+          sendJson(response, 403, { error: "Solo Sistemas puede modificar una cuenta con permisos superiores a los tuyos." }); return;
+        }
+      }
+    } catch (error) {
+      sendJson(response, 400, { error: error.message || "No se pudieron comprobar los permisos." }); return;
+    }
+  }
   const trainingProfileMatch = apiPath.match(/^\/api\/users\/(\d+)\/trainings\/?$/);
   const trainingCourseMatch = apiPath.match(/^\/api\/users\/(\d+)\/trainings\/(CAP\s+\d+)\/?$/i);
   const trainingStatusMatch = apiPath.match(/^\/api\/trainings\/status\/(CAP\s+\d+)\/?$/i);
@@ -5788,8 +5903,10 @@ export async function handleRequest(request, response, { serveFiles = true } = {
   if (/^\/api\/health\/?$/.test(apiPath) && request.method === "GET") {
     sendJson(response, 200, {
       ok: true,
-      apiVersion: 11,
+      apiVersion: 13,
       features: [
+        "access-profiles",
+        "action-audit",
         "attendance-report",
         "attendance-report-schedules",
         "activity-report-shifts",

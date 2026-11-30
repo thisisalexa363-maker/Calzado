@@ -1,5 +1,26 @@
 # Formulario-web
 
+## Permisos de Sistemas
+
+En **Usuarios > Perfiles y permisos**, Sistemas puede configurar un rol o las
+excepciones de un usuario (Permitir, Denegar o Heredar). Las excepciones individuales
+prevalecen sobre el rol. Para vistas parciales, deniega **Dashboard completo** y
+permite indicadores de ingreso/despacho, duración de lotes y distribución de errores
+según corresponda. El mes de esta distribución sigue el filtro global del dashboard.
+
+Los permisos se comprueban en el backend en cada solicitud; la interfaz actualiza
+la sesión cada 30 segundos. Solo Sistemas administra permisos y consulta su historial.
+
+Para instalar esta función en otra base, aplica `sql/056_perfiles_acceso.sql`,
+`sql/057_acceso_solo_backend.sql` y `sql/058_funciones_solo_backend.sql`, y ejecuta
+`npm run setup:access-audit` con la configuración privada del backend. La cuenta
+`sistemas` debe existir previamente con su propia contraseña: la migración no
+crea credenciales compartidas. Publica también las Functions de Netlify.
+
+Validación local: `node --test tests/*.test.mjs` y `npm run build`.
+`npm run test:access-live` requiere `ACCESS_TEST_PASSWORD` de Sistemas y utiliza
+una cuenta temporal de prueba; no modifica registros operativos existentes.
+
 ## Despliegue en Netlify
 
 El proyecto incluye `netlify.toml` y una funcion backend para que `/api/*` funcione fuera de la computadora local.

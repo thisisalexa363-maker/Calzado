@@ -111,6 +111,21 @@ async function requestLocalApi(path, options = {}, config = {}) {
 export async function loadFootwearDashboard({ signal } = {}) {
   return requestLocalApi("/api/dashboard", { signal }, { requiredBackend: true });
 }
+export async function loadSessionUser() {
+  return (await requestLocalApi("/api/session", {}, { requiredBackend: true })).user;
+}
+export async function loadAccessSettings() {
+  return requestLocalApi("/api/access", {}, { requiredBackend: true });
+}
+export async function loadAccessAudit({ page = 1, module = "" } = {}) {
+  return requestLocalApi(`/api/access/audit?${new URLSearchParams({ page: String(page), module })}`, {}, { requiredBackend: true });
+}
+export async function logoutApiSession() {
+  return requestLocalApi("/api/logout", { method: "POST", body: "{}" }, { requiredBackend: true });
+}
+export async function saveAccessSettings(kind, id, changes) {
+  return requestLocalApi(`/api/access/${kind}/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(changes) }, { requiredBackend: true });
+}
 
 export async function loadWorkerLiveProgress({ signal } = {}) {
   const result = await requestLocalApi("/api/worker/live-progress", { signal }, { requiredBackend: true });
@@ -228,7 +243,7 @@ export function friendlyError(error) {
 
 export async function selectUsers() {
   const apiResult = await requestLocalApi("/api/users");
-  if (apiResult?.users) return apiResult.users.filter((user) => user.tipo !== "Apoyo");
+  if (apiResult?.users) return apiResult.users.filter((user) => user.tipo !== "Apoyo" && !user.es_sistema && user.email !== "sistemas");
 
   const cols = "id,nombre,email,rol,tipo,activo,created_at,fecha_cumpleanos,sueldo,condicion_salud";
   const precise = await db().from("usuarios").select(cols).order("id", { ascending: true });
@@ -265,7 +280,7 @@ export async function updateSupportPerson(id, payload) {
 // del sistema (incluye administradores, jefes de grupo y "otros"), no solo a
 // quienes ejecutan tareas operativas.
 export async function listWorkers() {
-  return selectUsers();
+  return (await selectUsers()).filter((user) => !user.es_sistema);
 }
 
 // Historial completo de ingresos/salidas (no solo el ultimo), usado para
@@ -924,7 +939,7 @@ export const PENALTY_KEYS = [
 ];
 
 export async function listPenalizaciones() {
-  const result = await db().from("penalizaciones").select("*");
+  const result = await requestLocalApi("/api/penalizaciones", {}, { requiredBackend: true });
   if (result.error) {
     if (isMissingTableError(result.error, "penalizaciones") || isMissingResource(result.error)) {
       throw new Error("La tabla public.penalizaciones no existe. Ejecuta sql/026_penalizaciones.sql en Supabase.");
@@ -932,7 +947,7 @@ export async function listPenalizaciones() {
     throw result.error;
   }
 
-  const byKey = Object.fromEntries((result.data || []).map((row) => [row.clave, row]));
+  const byKey = Object.fromEntries((result.items || []).map((row) => [row.clave, row]));
   return PENALTY_KEYS.map((item) => ({
     ...item,
     puntos: Number(byKey[item.clave]?.puntos ?? 0)
@@ -948,14 +963,14 @@ export async function savePenalizaciones(items) {
     updated_at: nowLimaISODateTime()
   }));
 
-  const result = await db().from("penalizaciones").upsert(payload, { onConflict: "clave" }).select("*");
+  const result = await requestLocalApi("/api/penalizaciones", { method: "PUT", body: JSON.stringify({ items: payload }) }, { requiredBackend: true });
   if (result.error) {
     if (isMissingTableError(result.error, "penalizaciones") || isMissingResource(result.error)) {
       throw new Error("La tabla public.penalizaciones no existe. Ejecuta sql/026_penalizaciones.sql en Supabase.");
     }
     throw result.error;
   }
-  return result.data || [];
+  return result.items || [];
 }
 
 export async function listAttendances() {

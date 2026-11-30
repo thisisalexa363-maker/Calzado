@@ -1087,6 +1087,194 @@ body[data-app-theme="green"] .pbi-dashboard-shell {
   margin-bottom: 0.75rem;
 }
 
+#pbi-task-detail .pbi-column-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+#pbi-task-detail .pbi-column-filter-trigger {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border: 1px solid #ffffff66;
+  border-radius: 5px;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+}
+
+#pbi-task-detail .pbi-column-filter-trigger.is-active {
+  background: var(--pbi-gold);
+  color: #172a35;
+}
+
+.pbi-column-filter-popover {
+  position: fixed;
+  z-index: 12000;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  overflow: auto;
+  padding: 0.85rem;
+  border: 1px solid var(--pbi-line-strong, #bacbd5);
+  border-radius: 10px;
+  background: var(--pbi-card, #fff);
+  color: var(--pbi-ink, #19394c);
+  box-shadow: 0 10px 35px #0004;
+  font: 14px/1.4 system-ui, sans-serif;
+  text-transform: none;
+}
+
+.pbi-column-filter-heading,
+.pbi-column-filter-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.pbi-column-filter-popover label {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.pbi-column-filter-popover input {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--pbi-line-strong);
+  border-radius: 6px;
+  background: var(--pbi-card);
+  color: var(--pbi-ink);
+  font: inherit;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.pbi-column-filter-popover :is(input, button):focus-visible,
+#pbi-task-detail .pbi-column-filter-trigger:focus-visible {
+  outline: 2px solid var(--pbi-gold);
+  outline-offset: 2px;
+}
+
+.pbi-column-filter-popover button {
+  min-height: 32px;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--pbi-line-strong, #bacbd5);
+  border-radius: 5px;
+  background: var(--pbi-card, #fff);
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.pbi-column-filter-options {
+  display: grid;
+  gap: 0.2rem;
+  min-height: 0;
+  max-height: 210px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.pbi-column-filter-options button {
+  text-align: left;
+  overflow-wrap: anywhere;
+  border-color: transparent;
+}
+
+.pbi-column-filter-options button:hover {
+  background: var(--pbi-tint, #e5eef4);
+}
+
+.pbi-column-filter-footer {
+  flex-shrink: 0;
+}
+
+#pbi-task-detail .pbi-task-filter-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-bottom: 0.75rem;
+  color: var(--pbi-ink);
+  font-size: 0.8rem;
+}
+
+#pbi-task-detail .pbi-task-filter-summary button {
+  min-height: 40px;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--pbi-line-strong);
+  border-radius: 6px;
+  background: var(--pbi-card);
+  color: var(--pbi-ink);
+}
+
+#pbi-task-detail .pbi-task-filter-summary button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (max-width: 680px) {
+  .pbi-column-filter-popover input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  #pbi-task-detail .pbi-column-filter-trigger {
+    width: 44px;
+    height: 44px;
+  }
+
+  .pbi-column-filter-popover button {
+    min-height: 44px;
+  }
+
+  .pbi-column-filter-popover {
+    box-sizing: border-box;
+    padding: 0.75rem;
+    font-size: 16px;
+    overscroll-behavior: contain;
+  }
+
+  .pbi-column-filter-popover > input,
+  .pbi-column-filter-heading,
+  .pbi-column-filter-popover > label {
+    flex-shrink: 0;
+  }
+
+  .pbi-column-filter-options {
+    flex: 1 1 auto;
+  }
+
+  #pbi-task-detail .pbi-task-filter-summary {
+    align-items: stretch;
+    gap: 0.4rem;
+    font-size: 0.75rem;
+  }
+
+  #pbi-task-detail .pbi-task-filter-summary button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  #pbi-task-detail .pbi-data-table th {
+    padding: 0.35rem 0.5rem;
+  }
+
+  #pbi-task-detail .pbi-table-wrap {
+    overscroll-behavior-x: contain;
+    touch-action: pan-x pan-y;
+  }
+}
+
 .pbi-ranking-scroll {
   max-height: 350px;
   overflow-y: auto;
@@ -6108,9 +6296,14 @@ body[data-pbi-theme="light"] .pbi-kpi--birthday .pbi-birthday-date {
     right: 0.65rem;
     bottom: 0.65rem;
     width: min(245px, calc(100vw - 4rem));
-    max-height: min(72svh, 560px);
-    overflow-y: auto;
+    overflow: visible;
     transform: none;
+  }
+
+  .pbi-floating-period-panel .pbi-period-panel-content {
+    max-height: min(65dvh, 520px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .pbi-floating-period-panel.is-collapsed {

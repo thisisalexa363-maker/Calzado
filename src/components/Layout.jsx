@@ -21,6 +21,7 @@ import {
   UsersRound
 } from "lucide-react";
 import { normalizeRole } from "../lib/scoring";
+import { sectionsFor } from "../lib/accessPolicy";
 import { loadUserThemePreference, saveUserThemePreference } from "../lib/repository";
 import { Alert, Button, IconButton } from "./ui";
 
@@ -301,7 +302,8 @@ export default function Layout({ user, adminSection, onAdminSectionChange, onLog
   }, [isMobile, mobileSidebarOpen]);
 
   const role = normalizeRole(user?.rol);
-  const isDashboardView = role === "administrador" && adminSection === "Dashboard";
+  const visibleSections = sectionsFor(user);
+  const isDashboardView = adminSection === "Dashboard";
   const title =
     role === "administrador"
       ? "Panel Administrativo"
@@ -343,7 +345,7 @@ export default function Layout({ user, adminSection, onAdminSectionChange, onLog
               <ShieldCheck />
               <div className="sidebar-copy">
                 <span>{user?.nombre || user?.email || "Usuario"}</span>
-                <small>{role || "rol no reconocido"}</small>
+                <small>{user.access?.profileName || role || "rol no reconocido"}</small>
               </div>
             </button>
             {profileMenuOpen ? (
@@ -362,9 +364,11 @@ export default function Layout({ user, adminSection, onAdminSectionChange, onLog
               </div>
             ) : null}
           </div>
-          {role === "administrador" ? (
+          {visibleSections.length ? (
             <nav id="primary-sidebar-navigation" className="side-nav" aria-label="Gestion administrativa">
-              {adminItems.map(({ key, label, icon: Icon }) => (
+              {visibleSections.map(({ key, label }) => {
+                const Icon = adminItems.find((item) => item.key === key)?.icon || ClipboardList;
+                return (
                 <button
                   key={key}
                   type="button"
@@ -378,7 +382,7 @@ export default function Layout({ user, adminSection, onAdminSectionChange, onLog
                   <Icon />
                   <span className="sidebar-copy">{label || key}</span>
                 </button>
-              ))}
+              ); })}
             </nav>
           ) : (
             <div className="sidebar-note">
@@ -522,7 +526,7 @@ export default function Layout({ user, adminSection, onAdminSectionChange, onLog
               <h1>Sistema de Formularios</h1>
             </div>
           </div>
-          <div className="header-chip">{role}</div>
+          <div className="header-chip">{user.access?.profileName || role}</div>
         </header> : null}
         {children}
       </main>

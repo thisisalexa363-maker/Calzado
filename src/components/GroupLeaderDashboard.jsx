@@ -1,5 +1,6 @@
 import { isGroupRecordLocked, GROUP_RECORD_LOCK_MESSAGE } from "../lib/groupRecordPermissions";
 import React, { useEffect, useMemo, useState } from "react";
+import { can } from "../lib/accessPolicy";
 import {
   BadgeCheck,
   ClipboardCheck,
@@ -187,11 +188,11 @@ function GroupLeaderDashboard({ user }) {
   const [workspace, setWorkspace] = useSessionState(`leader-workspace:${user?.id || "unknown"}`, "Registro de tiempos de operarios");
   const canViewAllWorkers = ["lider de equipo", "otros"].includes(normalizeRole(user?.rol));
   const tabs = [
-    "Registro de tiempos de operarios",
-    "Registro operario",
-    "Registrar errores",
-    "Ranking"
-  ];
+    ["Registro de tiempos de operarios", "leader.time"],
+    ["Registro operario", "leader.records"],
+    ["Registrar errores", "leader.errors"],
+    ["Ranking", "leader.ranking"]
+  ].filter(([, key]) => can(user, key)).map(([label]) => label);
   const [visitedWorkspaces, setVisitedWorkspaces] = useState(() => new Set([workspace]));
 
   useEffect(() => {
@@ -205,10 +206,10 @@ function GroupLeaderDashboard({ user }) {
       next.add(workspace);
       return next;
     });
-  }, [workspace, canViewAllWorkers, setWorkspace]);
+  }, [workspace, canViewAllWorkers, setWorkspace, tabs.join("|")]);
 
   function keptWorkspace(name, content) {
-    if (!visitedWorkspaces.has(name)) return null;
+    if (!visitedWorkspaces.has(name) || !tabs.includes(name)) return null;
     return (
       <div style={{ display: workspace === name ? "block" : "none" }} aria-hidden={workspace !== name}>
         {content}
@@ -816,7 +817,7 @@ export function IncidentDashboard({ user }) {
   const stores = data.stores || [];
   const areas = data.areas || [];
   const incidents = data.incidents || [];
-  const canManageIncidentTasks = !user || normalizeRole(user?.rol) === "administrador";
+  const canManageIncidentTasks = can(user, "tasks");
   const storeNames = useMemo(
     () => new Map(stores.map((store) => [Number(store.id), store.nombre])),
     [stores]
@@ -1179,7 +1180,7 @@ export function GroupTimeDashboard({ user }) {
   const brands = data.brands || [];
   const stores = data.stores || [];
   const records = data.records || [];
-  const isAdministrator = normalizeRole(user.rol) === "administrador";
+  const isAdministrator = can(user, "records");
   const userById = new Map((data.allUsers || []).map((item) => [String(item.id), item]));
   const includeInactive = Boolean(filters.includeInactive);
   const managerOptions = [...records.reduce((items, record) => {
@@ -1546,7 +1547,7 @@ export function GroupTimeDashboard({ user }) {
         "Exportar a Excel"
       ), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", icon: RefreshCcw, onClick: reload }, "Actualizar"))
     },
-    /* @__PURE__ */ React.createElement(Alert, null, normalizeRole(user.rol) === "administrador" ? "Como administrador puedes editar o eliminar registros de cualquier encargado durante las primeras 24 horas desde su creacion. Al guardar, el tiempo se recalcula." : "Las filas marcadas como Sin cerrar esperan su cantidad y su fecha y hora de fin: usa Completar para cargarlas. Al guardar, el tiempo se recalcula. Solo puedes editar o eliminar tus registros durante las primeras 24 horas desde su creacion. Los registros de otros jefes son de solo lectura."),
+    /* @__PURE__ */ React.createElement(Alert, null, can(user, "records") ? "Como administrador puedes editar o eliminar registros de cualquier encargado durante las primeras 24 horas desde su creacion. Al guardar, el tiempo se recalcula." : "Las filas marcadas como Sin cerrar esperan su cantidad y su fecha y hora de fin: usa Completar para cargarlas. Al guardar, el tiempo se recalcula. Solo puedes editar o eliminar tus registros durante las primeras 24 horas desde su creacion. Los registros de otros jefes son de solo lectura."),
     /* @__PURE__ */ React.createElement("div", { className: "history-toolbar" }, !isAdministrator ? /* @__PURE__ */ React.createElement("div", { className: "scope-switch", "aria-label": "Alcance de registros" }, /* @__PURE__ */ React.createElement(
       "button",
       {
@@ -1661,7 +1662,7 @@ export function GroupTimeDashboard({ user }) {
         lotes,
         averageReferenceByTask,
         currentUserId: user.id,
-        canEditAll: normalizeRole(user.rol) === "administrador",
+        canEditAll: can(user, "records"),
         editingDisabled: data.historyMigrationRequired,
         editingId,
         draft: editDraft,

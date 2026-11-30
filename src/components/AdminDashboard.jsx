@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ACCESS_OPTIONS } from "../lib/accessPolicy";
+import { loadAccessSettings, saveAccessSettings, loadAccessAudit } from "../lib/repository";
 import { EXIT_REASONS, normalizeExitReason } from "../lib/exitReasons";
 import { AlertTriangle, CalendarCheck2, CheckCircle2, ClipboardCheck, Clock3, Eye, EyeOff, FileSpreadsheet, GraduationCap, HelpCircle, LockKeyhole, Mail, Pencil, Plus, RefreshCcw, Save, Search, Send, Trash2, Upload, UsersRound, X } from "lucide-react";
 import {
@@ -209,8 +211,8 @@ function AdminHelpButton({ section }) {
 }
 
 export default function AdminDashboard({ section, user, onLogout }) {
-  if (section === "Dashboard") return <FootwearDashboard onLogout={onLogout} />;
-  if (section === "Usuarios") return <><UsersPanel /><AdminHelpButton section="Usuarios" /></>;
+  if (section === "Dashboard") return <FootwearDashboard user={user} onLogout={onLogout} />;
+  if (section === "Usuarios") return <>{user.access?.systems ? <AccessControls /> : null}<UsersPanel /><AdminHelpButton section="Usuarios" /></>;
   if (section === "Capacitaciones") return <><TrainingsPanel /><AdminHelpButton section="Capacitaciones" /></>;
   if (section === "Tareas") return <><TasksPanel /><AdminHelpButton section="Tareas" /></>;
   if (section === "Asistencia") return <><AttendancePanel /><AdminHelpButton section="Asistencia" /></>;
@@ -218,11 +220,77 @@ export default function AdminDashboard({ section, user, onLogout }) {
   if (section === "Tiendas") return <><StoresPanel /><AdminHelpButton section="Tiendas" /></>;
   if (section === "Lotes") return <><LotesPanel /><AdminHelpButton section="Lotes" /></>;
   if (section === "Guias") return <><GuiasPanel /><AdminHelpButton section="Guias" /></>;
-  if (section === "Errores") return <><IncidentDashboard /><AdminHelpButton section="Errores" /></>;
+  if (section === "Errores") return <><IncidentDashboard user={user} /><AdminHelpButton section="Errores" /></>;
   if (section === "Registros") return <div className="admin-history-only"><GroupTimeDashboard user={user} /></div>;
   if (section === "Amonestaciones") return <><WarningsPanel /><AdminHelpButton section="Amonestaciones" /></>;
   if (section === "Documentos") return <><DocumentsPanel /><AdminHelpButton section="Documentos" /></>;
-  return <FootwearDashboard onLogout={onLogout} />;
+  return <Alert>No tienes acceso a esta sección.</Alert>;
+}
+
+function AccessControls() {
+  const { data, loading, error, reload } = useAsyncData(loadAccessSettings, [], { profiles: [], assignments: [], users: [] });
+  const [mode, setMode] = useState("Perfil / rol");
+  const [profileId, setProfileId] = useState("lider de equipo");
+  const [userId, setUserId] = useState("");
+  const [assignedProfile, setAssignedProfile] = useState("");
+  const [permissions, setPermissions] = useState([]);
+  const [overrides, setOverrides] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState(null);
+  const editableProfiles = data.profiles.filter((p) => p.id !== "sistemas");
+  const protectedIds = new Set(data.assignments.filter((a) => a.profile_id === "sistemas").map((a) => a.user_id));
+  const selectedUser = data.users.find((u) => String(u.id) === userId);
+  const inherited = data.profiles.find((p) => p.id === (assignedProfile || normalizeRole(selectedUser?.rol)));
+  useEffect(() => {
+    setPermissions(data.profiles.find((p) => p.id === profileId)?.permissions || []);
+  }, [data, profileId]);
+  useEffect(() => {
+    const assignment = data.assignments.find((a) => String(a.user_id) === userId);
+    setAssignedProfile(assignment?.profile_id || ""); setOverrides(assignment?.overrides || {});
+  }, [data, userId]);
+  async function save(event) {
+    event.preventDefault(); setSaving(true); setStatus(null);
+    try {
+      if (mode === "Perfil / rol") await saveAccessSettings("profiles", profileId, { permissions });
+      else await saveAccessSettings("users", userId, { profile_id: assignedProfile || null, overrides });
+      setStatus({ type: "success", message: "Permisos guardados. Se aplican en el servidor de inmediato y la pantalla se actualiza en un máximo de 30 segundos." }); reload();
+    } catch (err) { setStatus({ type: "error", message: err.message }); }
+    finally { setSaving(false); }
+  }
+  return <Panel title="Perfiles y permisos" eyebrow="Sistemas" actions={<Button variant="secondary" onClick={reload}>Actualizar usuarios</Button>}>
+    <p>El perfil define los accesos habituales. Las excepciones de un usuario prevalecen sobre su perfil. Sistemas conserva el acceso a esta configuración.</p>
+    <p>Puedes permitir, denegar o heredar cada acceso. Para mostrar solo una parte del dashboard, deniega Dashboard completo y permite las secciones deseadas. Al denegar una sección también se desactiva el acceso al dashboard completo.</p>
+    {error ? <Alert type="error">{error}</Alert> : null}
+    {status ? <Alert type={status.type}>{status.message}</Alert> : null}
+    <Tabs tabs={["Perfil / rol", "Usuario particular", "Historial de acciones"]} active={mode} onChange={(value) => { setMode(value); setStatus(null); }} />
+    {mode === "Historial de acciones" ? <ActionHistory /> : loading ? <LoadingBlock /> : <form onSubmit={save} className="stack">
+      {mode === "Perfil / rol" ? <label className="field">Perfil / rol<select className="select" value={profileId} onChange={(e) => setProfileId(e.target.value)}>{editableProfiles.map((p) => <option value={p.id} key={p.id}>{p.name}</option>)}</select></label> :
+        <div className="form-grid"><label className="field">Usuario<select className="select" value={userId} onChange={(e) => setUserId(e.target.value)}><option value="">Selecciona un usuario</option>{data.users.filter((u) => !protectedIds.has(u.id)).map((u) => <option key={u.id} value={String(u.id)}>{u.nombre} ({u.email})</option>)}</select></label>
+        <label className="field">Perfil asignado<select className="select" disabled={!userId} value={assignedProfile} onChange={(e) => setAssignedProfile(e.target.value)}><option value="">Heredar del rol: {selectedUser?.rol || "—"}</option>{editableProfiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label></div>}
+      {(mode === "Perfil / rol" || userId) ? <div className="form-grid">{ACCESS_OPTIONS.map(([key, label]) => mode === "Perfil / rol" ?
+        <label className="check-row" key={key}><input type="checkbox" checked={permissions.includes(key)} onChange={(e) => setPermissions((current) => e.target.checked ? [...current, key] : current.filter((v) => v !== key))} />{label}</label> :
+        <label className="field" key={key}>{label}<select className="select" value={key in overrides ? String(overrides[key]) : "inherit"} onChange={(e) => setOverrides((current) => { const next = { ...current }; if (e.target.value === "inherit") delete next[key]; else next[key] = e.target.value === "true"; return next; })}><option value="inherit">Heredar ({inherited?.permissions.includes(key) ? "permitido" : "denegado"})</option><option value="true">Permitir</option><option value="false">Denegar</option></select></label>)}</div> : null}
+      <Button type="submit" loading={saving} disabled={mode !== "Perfil / rol" && !userId}>Guardar permisos de {mode === "Perfil / rol" ? editableProfiles.find((p) => p.id === profileId)?.name : selectedUser?.nombre || "usuario"}</Button>
+    </form>}
+  </Panel>;
+}
+
+function ActionHistory() {
+  const [page, setPage] = useState(1);
+  const [module, setModule] = useState("");
+  const { data, loading, error, reload } = useAsyncData(() => loadAccessAudit({page,module}), [page,module], { entries: [], modules: {}, hasMore: false });
+  return <div className="stack">
+    <p>Historial desde la activación de esta función: consultas, cambios, importaciones e intentos denegados. Las actualizaciones automáticas de sesión y progreso no se incluyen. Una acción sin confirmación de cierre debe revisarse antes de repetirla.</p>
+    <div className="form-grid"><label className="field">Filtrar historial por módulo<select className="select" value={module} onChange={(e) => {setModule(e.target.value);setPage(1);}}><option value="">Todos los módulos</option>{Object.entries(data.modules).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label><Button variant="secondary" onClick={reload}>Actualizar historial</Button></div>
+    {error ? <Alert type="error">{error}</Alert> : null}
+    {loading ? <LoadingBlock /> : <DataTable pageSize={0} columns={["Fecha y hora (Lima)","Usuario responsable","Módulo","Acción","Resultado","Detalle"]} rows={data.entries.map((entry)=>({
+      "Fecha y hora (Lima)": formatDateTimeLima(entry.createdAt), "Usuario responsable": entry.actorName,
+      "Módulo": data.modules[entry.module] || entry.module, "Acción": entry.action,
+      "Resultado": entry.status,
+      "Detalle": <details><summary>Ver detalle</summary><p>{entry.path}</p><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere",maxWidth:360}}>{JSON.stringify(entry.details,null,2)}</pre><small>Referencia: {entry.id}</small></details>
+    }))} />}
+    <div className="form-actions"><Button variant="secondary" disabled={page===1 || loading} onClick={()=>setPage((value)=>value-1)}>Anterior</Button><span>Página {page}</span><Button variant="secondary" disabled={!data.hasMore || loading} onClick={()=>setPage((value)=>value+1)}>Siguiente</Button></div>
+  </div>;
 }
 
 function AdminOperationalRecords() {
@@ -843,7 +911,7 @@ function UsersPanel() {
   const inactiveCount = regularUsers.filter((user) => !boolValue(user.activo)).length;
   const visibleUsers = showInactive ? regularUsers : regularUsers.filter((user) => boolValue(user.activo));
   const availableUserColumns = Array.from(new Set(visibleUsers.flatMap((user) => Object.keys(user))))
-    .filter((key) => !["id", "activo", "alias", "nombres", "apellidos", "datos_legado_apoyo"].includes(key));
+    .filter((key) => !["id", "activo", "alias", "nombres", "apellidos", "datos_legado_apoyo", "es_sistema", "perfil_acceso", "rol_acceso"].includes(key));
   // La fecha de creacion siempre cierra la tabla para que sea facil ubicarla
   // incluso cuando el backend devuelve los campos en un orden diferente.
   const userColumns = [
@@ -4909,7 +4977,7 @@ function LotesInventoryPanel() {
   const [selectedId, setSelectedId] = useState("");
   const [form, setForm] = useState(emptyLoteForm);
 
-  const teamLeaders = users.filter((user) => normalizeRole(user.rol) === "lider de equipo" && boolValue(user.activo));
+  const teamLeaders = users.filter((user) => normalizeRole(user.rol_acceso || user.rol) === "lider de equipo" && boolValue(user.activo));
   const regularLotes = lotes.filter((lote) => !lote.es_general && String(lote.codigo_lote || "").trim().toUpperCase() !== "LOTE GENERAL");
   const selectedLote = regularLotes.find((lote) => String(lote.id) === String(selectedId));
 
