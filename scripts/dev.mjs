@@ -23,29 +23,8 @@ function portIsOpen(port) {
   });
 }
 
-async function backendIsCompatible() {
-  try {
-    const response = await fetch("http://127.0.0.1:5180/api/health", {
-      signal: AbortSignal.timeout(1_500)
-    });
-    if (!response.ok || !(response.headers.get("content-type") || "").includes("application/json")) return false;
-    const payload = await response.json();
-    return Number(payload.apiVersion) >= 13 &&
-      payload.features?.includes("action-audit") &&
-      payload.features?.includes("access-profiles") &&
-      payload.features?.includes("attendance-early-exit") &&
-      payload.features?.includes("live-group-activities") &&
-      payload.features?.includes("live-footwear-dashboard") &&
-      payload.features?.includes("worker-live-progress") &&
-      payload.features?.includes("group-history-times") &&
-      payload.features?.includes("lote-stage-dates");
-  } catch {
-    return false;
-  }
-}
-
-function startNode(args, label) {
-  const child = spawn(process.execPath, args, { cwd: root, stdio: "inherit" });
+function startNode(args, label, env = process.env) {
+  const child = spawn(process.execPath, args, { cwd: root, stdio: "inherit", env });
   children.push(child);
   child.once("exit", (code) => {
     if (!closing && code) {
@@ -65,16 +44,16 @@ function shutdown(code = 0) {
   setTimeout(() => process.exit(code), 100);
 }
 
-if (!(await portIsOpen(5180))) {
-  startNode(["--watch", "server.mjs"], "Backend");
-} else if (await backendIsCompatible()) {
-  console.log("Backend actualizado disponible en http://127.0.0.1:5180");
-} else {
-  console.error("El puerto 5180 usa un backend anterior. Cierra ese proceso y vuelve a ejecutar npm.cmd run dev.");
-  process.exit(1);
+// An occupied port may belong to a different application. Select a free port
+// and pass the same address to the API and the Vite proxy.
+let apiPort = 5180;
+while (await portIsOpen(apiPort)) {
+  apiPort += 1;
+  if (apiPort > 5280) throw new Error("No hay un puerto disponible para la API.");
 }
-
-startNode(["node_modules/vite/bin/vite.js", "--host", "127.0.0.1"], "Vite");
+const devEnv = { ...process.env, API_PORT: String(apiPort), FORMULARIO_API_URL: `http://127.0.0.1:${apiPort}` };
+startNode(["--watch", "server.mjs"], "Backend", devEnv);
+startNode(["node_modules/vite/bin/vite.js", "--host", "127.0.0.1"], "Vite", devEnv);
 
 process.once("SIGINT", () => shutdown(0));
 process.once("SIGTERM", () => shutdown(0));

@@ -64,7 +64,7 @@ const env = readEnv();
 const supabaseUrl = env.SUPABASE_URL;
 const supabaseKey = env.SUPABASE_SECRET_KEY || env.SUPABASE_PUBLISHABLE_KEY;
 const sessionSecret = env.API_SESSION_SECRET || env.SUPABASE_SECRET_KEY;
-const port = Number(env.API_PORT || 5180);
+const port = Number(process.env.API_PORT || env.API_PORT || 5180);
 const distDir = path.join(__dirname, "dist");
 const MAX_SCORE_QUANTITY = 99_999_999.99;
 

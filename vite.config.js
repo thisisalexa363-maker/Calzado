@@ -9,7 +9,7 @@ export default defineConfig(({ mode }) => {
     server: {
       proxy: {
         "/api": {
-          target: "http://127.0.0.1:5180",
+          target: process.env.FORMULARIO_API_URL || "http://127.0.0.1:5180",
           changeOrigin: true
         }
       }

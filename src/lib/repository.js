@@ -26,10 +26,8 @@ function apiSessionToken() {
 function apiEndpoints(path) {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   const configuredOrigin = import.meta.env?.VITE_API_URL;
-  const localOrigins = import.meta.env?.DEV
-    ? ["http://127.0.0.1:5180", "http://localhost:5180"]
-    : [];
-  const origins = [configuredOrigin, ...localOrigins]
+  // Local requests use Vite's proxy; never fall back to another local app.
+  const origins = [configuredOrigin]
     .filter(Boolean)
     .map((origin) => String(origin).replace(/\/+$/, ""));
 
