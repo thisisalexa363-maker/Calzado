@@ -3,6 +3,14 @@ import assert from "node:assert/strict";
 import { effectiveAccess, sectionsFor, DEFAULT_PROFILES, accessRole, ACCESS_KEYS, scopedDashboard, LEADER_KEYS } from "../src/lib/accessPolicy.js";
 import { allowedRoute, hashPassword, verifyPassword, handleAccessApi, readAccess } from "../services/access_control.mjs";
 
+test("Sistemas solo muestra Usuarios y conserva la administración de permisos", () => {
+  const access = effectiveAccess("administrador", { profile_id: "sistemas" });
+  assert.deepEqual(sectionsFor({ access }), [{ key: "Usuarios", label: "Usuarios" }]);
+  assert.ok(allowedRoute(access, "/api/access", "GET"));
+  assert.ok(allowedRoute(access, "/api/users", "GET"));
+  assert.ok(sectionsFor({ rol: "administrador" }).some((section) => section.key === "Dashboard"));
+});
+
 test("Sistemas guarda y revoca cada acceso solicitado por usuario y por rol", async () => {
   const profiles = structuredClone(DEFAULT_PROFILES);
   let assignment = null;

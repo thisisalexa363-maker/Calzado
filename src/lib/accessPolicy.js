@@ -52,6 +52,8 @@ export function accessRole(access, fallback) {
   return ["administrador", "operante", "lider de equipo", "otros"].includes(access.profile) ? access.profile : fallback;
 }
 export function sectionsFor(user) {
+  const access = user?.access || effectiveAccess(user?.rol);
+  if (access.systems) return [{ key: "Usuarios", label: "Usuarios" }];
   return [
     ["Dashboard", "Dashboard calzado", ACCESS_KEYS.filter((key) => key.startsWith("dashboard."))],
     ["Trabajo", "Panel de líder", LEADER_KEYS],

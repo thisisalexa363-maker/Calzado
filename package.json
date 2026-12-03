@@ -12,6 +12,7 @@
     "test:attendance-report": "node --test tests/attendance_report.test.mjs tests/activity_report.test.mjs tests/operations.test.mjs tests/dashboard_metrics.test.mjs",
     "test:dashboard": "node --test tests/dashboard_metrics.test.mjs",
     "test:access": "node --test tests/access_policy.test.mjs tests/action_audit.test.mjs",
+    "test:session": "node --test tests/session.test.mjs",
     "test:access-live": "node scripts/verify_access.mjs",
     "setup:access-audit": "node scripts/setup_access_audit.mjs",
     "test:dashboard-live": "node scripts/verify_dashboard_data.mjs",

@@ -103,11 +103,11 @@ function isInactive(user) {
   return ["false", "0", "no"].includes(value);
 }
 
-export default function Login({ onLogin }) {
+export default function Login({ onLogin, notice = "" }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(notice);
   const [loadBackgroundVideo, setLoadBackgroundVideo] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
   const motivationalFlow = useMemo(createMotivationalFlow, []);
