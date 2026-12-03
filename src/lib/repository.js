@@ -2,8 +2,6 @@ import { requireSupabase } from "./supabaseClient";
 import { applyScoringRules, isGroupLeaderTimeTask, isWorkerRole, normalizeRole, normalizeScoringRule } from "./scoring";
 import { nowLimaISODateTime, nowLimaTimeHHMM } from "./dates";
 import { clearSessionStatePrefix, readSessionState, writeSessionState } from "./sessionState";
-import { apiSessionToken, acceptApiLogin } from "./apiSession.js";
-export { clearApiSession } from "./apiSession.js";
 
 let taskTableName;
 let attendanceTableName;
@@ -13,6 +11,16 @@ const missingResourceRegex = /Could not find the table 'public\.([^']+)'/i;
 
 function db() {
   return requireSupabase();
+}
+
+const API_SESSION_KEY = "formulario_api_session_v2";
+
+function apiSessionToken() {
+  try {
+    return localStorage.getItem(API_SESSION_KEY) || "";
+  } catch {
+    return "";
+  }
 }
 
 function apiEndpoints(path) {
@@ -101,17 +109,11 @@ async function requestLocalApi(path, options = {}, config = {}) {
 export async function loadFootwearDashboard({ signal } = {}) {
   return requestLocalApi("/api/dashboard", { signal }, { requiredBackend: true });
 }
-export async function loadSessionUser() {
-  return (await requestLocalApi("/api/session", {}, { requiredBackend: true })).user;
-}
 export async function loadAccessSettings() {
   return requestLocalApi("/api/access", {}, { requiredBackend: true });
 }
 export async function loadAccessAudit({ page = 1, module = "" } = {}) {
   return requestLocalApi(`/api/access/audit?${new URLSearchParams({ page: String(page), module })}`, {}, { requiredBackend: true });
-}
-export async function logoutApiSession() {
-  return requestLocalApi("/api/logout", { method: "POST", body: "{}" }, { requiredBackend: true });
 }
 export async function saveAccessSettings(kind, id, changes) {
   return requestLocalApi(`/api/access/${kind}/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(changes) }, { requiredBackend: true });
@@ -297,7 +299,33 @@ export async function listOperantesAndTeamLeads() {
 
 export async function verifyUser(email, password) {
   const normalizedEmail = String(email || "").trim().toLowerCase();
-  return verifyUserWithLocalApi(normalizedEmail, password);
+
+  const apiUser = await verifyUserWithLocalApi(normalizedEmail, password);
+  if (apiUser) return apiUser;
+
+  const rpcResult = await db().rpc("verify_usuario_login", {
+    p_email: normalizedEmail,
+    p_password: password
+  });
+  if (!rpcResult.error && rpcResult.data?.length) return rpcResult.data[0];
+
+  const byHash = await db()
+    .from("usuarios")
+    .select("*")
+    .eq("email", normalizedEmail)
+    .eq("password_hash", password)
+    .limit(1);
+  if (!byHash.error && byHash.data?.length) return byHash.data[0];
+
+  const byPassword = await db()
+    .from("usuarios")
+    .select("*")
+    .eq("email", normalizedEmail)
+    .eq("password", password)
+    .limit(1);
+  if (!byPassword.error && byPassword.data?.length) return byPassword.data[0];
+
+  return null;
 }
 
 async function verifyUserWithLocalApi(email, password) {
@@ -307,9 +335,24 @@ async function verifyUserWithLocalApi(email, password) {
       method: "POST",
       body: JSON.stringify({ email, password })
     },
-    { nullOnAuthFailure: true, requiredBackend: true }
+    { nullOnAuthFailure: true }
   );
-  return acceptApiLogin(payload);
+  if (payload?.sessionToken) {
+    try {
+      localStorage.setItem(API_SESSION_KEY, payload.sessionToken);
+    } catch {
+      // El inicio de sesion sigue funcionando aunque el navegador bloquee storage.
+    }
+  }
+  return payload?.user || null;
+}
+
+export function clearApiSession() {
+  try {
+    localStorage.removeItem(API_SESSION_KEY);
+  } catch {
+    // Nada que limpiar si storage no esta disponible.
+  }
 }
 
 export async function loadUserThemePreference() {

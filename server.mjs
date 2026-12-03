@@ -5841,8 +5841,6 @@ export async function handleRequest(request, response, { serveFiles = true } = {
       request.accessAuthorized = true;
       response.access = access;
       response.apiPath = apiPath.replace(/\/$/, "");
-      if (apiPath === "/api/session") { sendJson(response, 200, { user }); return; }
-      if (apiPath === "/api/logout" && request.method === "POST") { sendJson(response, 200, { saved: true }); return; }
       if (apiPath === "/api/access/audit" && request.method === "GET") { sendJson(response, 200, await readAudit(supabase, apiUrl.searchParams)); return; }
       if (apiPath.startsWith("/api/access")) {
         const body = request.method === "GET" ? {} : JSON.parse(await readBody(request) || "{}");
