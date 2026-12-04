@@ -2396,7 +2396,6 @@ export default function FootwearDashboard({ user, onLogout }) {
   });
   const [dashboardData, setDashboardData] = useState(null);
   const [dashboardError, setDashboardError] = useState("");
-  const [sessionExpired, setSessionExpired] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [selectedRoles, setSelectedRoles] = useState([]);
   const [globalPeriodYear, setGlobalPeriodYear] = useState(String(CURRENT_LIMA_YEAR));
@@ -2438,13 +2437,9 @@ export default function FootwearDashboard({ user, onLogout }) {
       const payload = await loadFootwearDashboard({ signal: controller.signal });
       setDashboardData(payload);
       setDashboardError("");
-      setSessionExpired(false);
     } catch (error) {
       if (error?.name !== "AbortError") {
-        const isExpiredSession = error?.status === 401
-          || /sesion de administrador no es valida|sesi.n de administrador no es v.lida/i.test(String(error?.message || ""));
-        setSessionExpired(isExpiredSession);
-        setDashboardError(isExpiredSession ? "" : (error.message || "No se pudo actualizar el dashboard."));
+        setDashboardError(error.message || "No se pudo actualizar el dashboard.");
       }
     } finally {
       if (dashboardRequestRef.current === controller) {
@@ -3394,17 +3389,6 @@ export default function FootwearDashboard({ user, onLogout }) {
             <span>{dashboardData ? `Supabase · actualizado ${updatedAtLabel}` : "Conectando con Supabase"}</span>
           </div>
         </header>
-
-        {sessionExpired ? (
-          <div className="pbi-session-expired-overlay" role="dialog" aria-modal="true" aria-labelledby="pbi-session-expired-title">
-            <div className="pbi-session-expired-dialog">
-              <div className="pbi-session-expired-icon" aria-hidden="true">!</div>
-              <h2 id="pbi-session-expired-title">Sesión caducada</h2>
-              <p>Tu sesión de administrador ha caducado. Cierra sesión e ingresa nuevamente.</p>
-              <button type="button" onClick={onLogout}>Cerrar sesión</button>
-            </div>
-          </div>
-        ) : null}
 
         {dashboardError ? (
           <div className="pbi-data-alert" role="alert">

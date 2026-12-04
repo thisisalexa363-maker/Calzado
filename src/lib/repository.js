@@ -1,3 +1,4 @@
+import { notifySessionExpired } from "./sessionExpiry";
 import { requireSupabase } from "./supabaseClient";
 import { applyScoringRules, isGroupLeaderTimeTask, isWorkerRole, normalizeRole, normalizeScoringRule } from "./scoring";
 import { nowLimaISODateTime, nowLimaTimeHHMM } from "./dates";
@@ -75,6 +76,7 @@ async function requestLocalApi(path, options = {}, config = {}) {
         }
         return payload;
       }
+      notifySessionExpired(response.status, path);
       if (config.nullOnAuthFailure && [400, 401, 403].includes(response.status)) return null;
 
       const apiError = new Error(payload.error || payload.message || `Error ${response.status} al consultar el backend local.`);

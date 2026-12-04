@@ -6508,3 +6508,70 @@ body[data-app-theme] .pbi-attendance-matrix td.is-suspended {
   margin-top: 0.2rem;
   opacity: 0.75;
 }
+
+.session-expired-overlay {
+  position: fixed;
+  z-index: 10000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1.25rem;
+  background: rgba(3, 12, 20, 0.72);
+  backdrop-filter: blur(5px);
+}
+
+.session-expired-dialog {
+  width: min(100%, 430px);
+  padding: 2rem;
+  border: 1px solid rgba(45, 212, 191, 0.38);
+  border-radius: 20px;
+  background: #10221f;
+  color: #f8fafc;
+  text-align: center;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.46);
+}
+
+.session-expired-icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 1rem;
+  border-radius: 50%;
+  background: #facc15;
+  color: #173832;
+  font-size: 2rem;
+  font-weight: 900;
+}
+
+.session-expired-dialog h2 {
+  margin: 0;
+  font-size: 1.65rem;
+}
+
+.session-expired-dialog p {
+  margin: 0.75rem 0 1.5rem;
+  color: #cbd5e1;
+  line-height: 1.55;
+}
+
+.session-expired-dialog button {
+  min-width: 170px;
+  padding: 0.75rem 1.25rem;
+  border: 0;
+  border-radius: 10px;
+  background: #14b8a6;
+  color: #062c27;
+  font: inherit;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.session-expired-dialog button:hover {
+  background: #2dd4bf;
+}
+
+.session-expired-dialog button:focus-visible {
+  outline: 3px solid rgba(250, 204, 21, 0.75);
+  outline-offset: 3px;
+}
